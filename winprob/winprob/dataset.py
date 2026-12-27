@@ -85,12 +85,18 @@ def load_results(seasons: list[int], cache: Path,
     return results, [g.id for _, _, g in listed], homes
 
 
+def next_season(teams: dict[str, Team]) -> dict[str, Team]:
+    return defaultdict(Team, {name: t.next_season() for name, t in teams.items()})
+
+
 def load_games(results: list[Result], ids: list[str], cache: Path,
                old_data: Path | None) -> tuple[list[Game], dict[str, Team]]:
     """Games with usable play-by-play, and the last season's player usage."""
     games, covered = [], set()
     if old_data:
+        teams = defaultdict(Team)
         for season in sorted({r.season for r in results}):
+            teams = next_season(teams)
             old = gamezone.read_season(old_data, season)
             with ProcessPoolExecutor() as pool:
                 old_boxes = list(pool.map(gamezone.box_scores,
@@ -99,7 +105,6 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
             old, old_boxes = [old[i] for i in order], [old_boxes[i] for i in order]
             match = same_games(old, [r for r in results if r.season == season])
             offset = next(i for i, r in enumerate(results) if r.season == season)
-            teams = defaultdict(Team)
             for i, g in enumerate(old):
                 boxes = old_boxes[i]
                 if i in match and g.home_score != g.away_score:
@@ -118,7 +123,7 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
     teams, season = defaultdict(Team), None
     for index, (r, game_id) in enumerate(zip(results, ids)):
         if r.season != season:
-            teams, season = defaultdict(Team), r.season
+            teams, season = next_season(teams), r.season
         box = {s: box_rows(rows) for s, rows in boxes.get(game_id, {}).items()}
         if index not in covered:
             plays = download.load_plays(cache, game_id)

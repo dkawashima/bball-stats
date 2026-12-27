@@ -41,7 +41,7 @@ def p(margin, left, expected=3.0):
 
 PLAYS = [[1, "20:00", 0, 0, True, "A vs B (Home U gains possession)"],
          [1, "19:40", 0, 2, False, "C makes two point layup"],
-         [1, "19:20", 0, 2, False, "C shooting foul (A draws the foul)"],
+         [1, "19:20", 0, 2, True, "C shooting foul (A draws the foul)"],
          [1, "19:20", 1, 2, True, "A makes regular free throw 1 of 2"],
          [1, "19:20", 1, 2, True, "A misses regular free throw 2 of 2"],
          [1, "19:18", 1, 2, False, "C defensive rebound"],
@@ -83,6 +83,89 @@ def test_states_follow_the_game():
     assert get(7, "margin") == -1  # -99 means unknown: keep the last score
 
 
+def track(*plays, home=None):
+    """Named inputs after the last of these plays."""
+    states = features.game_states([list(p) for p in plays], PRE, Lineups(home=home))
+    return dict(zip(features.NAMES, states[-1][1]))
+
+
+def test_ncaa_fouls_belong_to_the_other_team():
+    # NCAA lists a foul under the team that was fouled.
+    s = track([2, "08:00", 50, 50, True, "C personal foul (A draws the foul)"])
+    assert (s["home_fouls"], s["away_fouls"], s["possession"]) == (0, 1, 1)
+    s = track([2, "08:00", 50, 50, True, "C offensive foul (A draws the foul)"],
+              [2, "08:00", 50, 50, False, "C turnover (offensive foul)"])
+    assert (s["away_fouls"], s["possession"]) == (1, 1)
+    s = track([2, "08:00", 50, 50, True, "A turnover (lost ball)"],
+              [2, "08:00", 50, 50, False, "A turnover (lost ball) (C steals)"])
+    assert s["possession"] == -1
+
+
+def test_free_throws_to_come():
+    shooters = Team()
+    shooters.add([["A", True, 200, 50, 95, 100]])
+    foul = [2, "01:00", 50, 50, True, "C shooting foul (A draws the foul)"]
+    s = track(foul, home=shooters)
+    assert s["shots_coming"] == 2 and s["possession"] == 1
+    assert 0.85 < s["shooter_pct"] < 0.95
+    assert abs(s["points_coming"] - 2 * s["shooter_pct"]) < 1e-9
+    assert np.isnan(s["shot_clock"])
+    # A made free throw has no play of its own: the score goes up.
+    sub = "Subbing in for Home U-B"
+    assert track(foul, [2, "01:00", 51, 50, True, sub])["shots_coming"] == 1
+    s = track(foul, [2, "01:00", 51, 50, True, sub], [2, "01:00", 52, 50, True, sub])
+    assert (s["shots_coming"], s["possession"], s["after_basket"]) == (0, -1, -1)
+    s = track([2, "01:00", 52, 50, True, "A makes two point layup"],
+              [2, "01:00", 52, 50, True, "C shooting foul (A draws the foul)"])
+    assert s["shots_coming"] == 1
+    # The seventh foul of the half brings a one-and-one, the tenth two shots.
+    foul = [2, "05:00", 50, 50, True, "C personal foul (A draws the foul)"]
+    assert track(*[foul] * 6)["shots_coming"] == 0
+    seven, ten = track(*[foul] * 7), track(*[foul] * 10)
+    assert abs(seven["points_coming"] - (0.715 + 0.715 ** 2)) < 1e-9
+    assert abs(ten["points_coming"] - 2 * 0.715) < 1e-9
+
+
+def test_shot_clock():
+    make = [1, "10:00", 2, 0, True, "A makes two point layup"]
+    s = track(make)
+    assert (s["shot_clock"], s["after_basket"]) == (30, -1)
+    miss = [1, "09:40", 2, 0, False, "C misses two point layup"]
+    assert track(make, [1, "09:45", 2, 0, False, "C 30 second timeout"])["shot_clock"] == 15
+    s = track(make, miss, [1, "09:38", 2, 0, False, "C defensive rebound"])
+    assert (s["shot_clock"], s["after_basket"], s["possession"]) == (20, 0, -1)
+    s = track(make, miss, [1, "09:38", 2, 0, True, "B defensive rebound"])
+    assert s["shot_clock"] == 30
+    s = track([2, "00:12", 2, 0, True, "A makes two point layup"])
+    assert s["shot_clock"] == 12  # never more than the game clock
+
+
+def test_other_ncaa_wording():
+    subs = [[1, "12:42", 8, 8, True, "Subbing in for St. John's (NY)-Will Lee"],
+            [1, "12:42", 8, 8, False, "Subbing in for UCLA-Al Bo"]]
+    s = track(*subs, [1, "12:39", 8, 8, False, "Defensive rebound by St. John's (NY)'s Will Lee"])
+    assert s["possession"] == 1  # the name wins over the tag
+    foul = [1, "12:28", 8, 8, True, "Personal Foul on UCLA's Al Bo (Will Lee draws the foul)"]
+    shot = [1, "12:28", 9, 8, True, "Free Throw  by St. John's (NY)'s Will Lee"]
+    s = track(*subs, foul, shot)
+    assert (s["shots_coming"], s["possession"], s["home_fouls"]) == (1, 1, 0)
+    s = track(*subs, foul, shot, [1, "12:28", 9, 8, True, "Free Throw MISSED by St. John's (NY)'s Will Lee"])
+    assert (s["shots_coming"], s["possession"], s["away_fouls"]) == (0, 0, 1)
+
+
+def test_similar_team_names():
+    s = track([1, "12:42", 8, 8, True, "Subbing in for Iowa St.-A"],
+              [1, "12:42", 8, 8, False, "Subbing in for Iowa-B"],
+              [1, "12:39", 8, 8, True, "Defensive rebound by Iowa's B"])
+    assert s["possession"] == -1
+
+
+def test_score_out_of_order():
+    s = track([1, "10:00", 5, 0, True, "A makes three point jump shot"],
+              [1, "10:00", 2, 0, False, "C turnover (lost ball)"])
+    assert s["margin"] == 5
+
+
 def test_swapping_teams_gives_the_opposite_answer():
     x = np.array([s for _, s in features.game_states(PLAYS[:-1], PRE)])
     assert np.array_equal(features.flip(features.flip(x)), x, equal_nan=True)
@@ -92,8 +175,8 @@ def test_swapping_teams_gives_the_opposite_answer():
 def test_lineups():
     team = Team()
     for _ in range(2):
-        team.add([[f"Player {c}", True, 30, 12] for c in "ABCDE"]
-                 + [["Bench Guy Jr.", False, 50, 5]])
+        team.add([[f"Player {c}", True, 30, 12, 9, 10] for c in "ABCDE"]
+                 + [["Bench Guy Jr.", False, 50, 5, 0, 0]])
     floor = Floor([f"Player {c}" for c in "ABCDE"], home=team.players)
     minutes, value = floor.summary(1, team)
     assert abs(minutes - 5 * 0.75) < 1e-9 and value > 0
@@ -138,7 +221,7 @@ def test_training_and_saved_model(tmp_path):
     model = train.train(t, 20, 2, train.PARAMS | {"min_data_in_leaf": 50})
     assert train.brier(model.predict(t.x), t.y) < 0.2
     team = Team()
-    team.add([["A B", True, 200, 50]])
+    team.add([["A B", True, 200, 50, 8, 10]])
     Bundle(model, Strength(), {"Home U": "Town, ST"}, {"Home U": team}).save(tmp_path)
     loaded = Bundle.load(tmp_path)
     assert np.allclose(loaded.model.predict(t.x), model.predict(t.x))

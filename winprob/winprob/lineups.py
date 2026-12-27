@@ -6,12 +6,14 @@ team's own usual mix, because the team rating already covers overall quality.
 """
 import re
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 STARTER = re.compile(r"^starting lineup - (.+)$", re.I)
 SWAP = re.compile(r"^substitution: (.+?) in for (.+?)\.?$", re.I)
 SUB = re.compile(r"^subbing (in|out) for (.+)$", re.I)
 SUFFIX = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b\.?$", re.I)
+AVERAGE_FT = 0.715  # Division I free throw percentage
+PRIOR_SHOTS = 25.0  # average free throws mixed into every player's percentage
 PRIOR_GAMES = 3.0  # games of average form mixed into every player's numbers
 
 
@@ -25,6 +27,8 @@ class Player:
     games: int = 0
     minutes: float = 0.0
     production: float = 0.0
+    ft_made: float = 0.0  # free throws carry over between seasons
+    ft_taken: float = 0.0
 
 
 @dataclass
@@ -37,13 +41,14 @@ class Team:
     def copy(self) -> "Team":
         """A snapshot that later games won't change."""
         players = defaultdict(Player)
-        players.update({n: Player(p.games, p.minutes, p.production)
+        players.update({n: replace(p)
                         for n, p in self.players.items()})
         return Team(self.games, self.minutes, self.production, players)
 
     def to_list(self) -> list:
         return [self.games, round(self.minutes, 1), round(self.production, 1),
-                {n: [p.games, round(p.minutes, 1), round(p.production, 1)]
+                {n: [p.games, round(p.minutes, 1), round(p.production, 1),
+                     p.ft_made, p.ft_taken]
                  for n, p in self.players.items()}]
 
     @classmethod
@@ -53,18 +58,35 @@ class Team:
         return cls(*data[:3], players)
 
     def add(self, box: list) -> None:
-        """box: [name, starter, minutes, production] rows for one game."""
+        """box: [name, starter, minutes, production, ft made, ft taken] rows
+        for one game."""
+        for name, _, _, _, made, taken in box:
+            if taken:
+                self.players[key(name)].ft_made += made
+                self.players[key(name)].ft_taken += taken
         played = [r for r in box if r[2] > 0]
         if sum(r[2] for r in played) < 150:
             return  # incomplete box score
         self.games += 1
-        for name, _, minutes, production in played:
+        for name, _, minutes, production, _, _ in played:
             p = self.players[key(name)]
             p.games += 1
             p.minutes += minutes
             p.production += production
             self.minutes += minutes
             self.production += production
+
+    def next_season(self) -> "Team":
+        """Nothing carries over except free throw records."""
+        players = defaultdict(Player)
+        players.update({n: Player(ft_made=p.ft_made, ft_taken=p.ft_taken)
+                        for n, p in self.players.items() if p.ft_taken})
+        return Team(players=players)
+
+    def ft_percentage(self, name: str) -> float:
+        p = self.players.get(key(name)) or Player()
+        return ((p.ft_made + PRIOR_SHOTS * AVERAGE_FT)
+                / (p.ft_taken + PRIOR_SHOTS))
 
     def share(self, name: str) -> float:
         """Usual fraction of a game this player is on the floor."""
@@ -93,8 +115,8 @@ def production(points, fga, fgm, fta, ftm, orb, reb, ast, stl, blk, to, pf) -> f
 
 
 def box_rows(rows: list) -> list:
-    """ncaa.fetch_box() rows as [name, starter, minutes, production]."""
-    return [[r[0], r[1], r[2], production(*r[3:])] for r in rows]
+    """ncaa.fetch_box() rows in the form Team.add() takes."""
+    return [[r[0], r[1], r[2], production(*r[3:]), r[7], r[6]] for r in rows]
 
 
 class Floor:

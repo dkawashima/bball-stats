@@ -1,11 +1,12 @@
 """Turn a play-by-play into model inputs. Training and live use share this."""
 import math
-import re
 
 import numpy as np
 
 from . import ncaa
-from .lineups import Floor, Lineups
+from .lineups import AVERAGE_FT, Floor, Lineups
+from .playtext import standardize
+from .possession import Ball, awarded
 from .strength import Pregame
 
 REGULATION = 40 * 60
@@ -16,7 +17,8 @@ INPUTS = [
     ("margin", -1, 1), ("seconds_left", 1, 0), ("overtime", 1, 0),
     ("expected_margin", -1, 1), ("expected_total", 1, 0), ("doubt", 1, 0),
     ("neutral", 1, 0), ("possession", -1, 1), ("shots_coming", -1, 1),
-    ("home_fouls", 1, 0), ("away_fouls", 1, 0),
+    ("points_coming", -1, 1), ("shooter_pct", 1, 0), ("shot_clock", 1, 0),
+    ("after_basket", -1, 0), ("home_fouls", 1, 0), ("away_fouls", 1, 0),
     ("home_timeouts", 1, 0), ("away_timeouts", 1, 0),
     ("projected_total", 1, 0), ("run", -1, 0), ("versus_expected", -1, 0),
     ("home_regulars", 1, 0), ("away_regulars", 1, 0), ("lineup_edge", -1, 0),
@@ -28,10 +30,9 @@ MONOTONE = [m for _, _, m in INPUTS]
 AT = {n: i for i, n in enumerate(NAMES)}
 RUN_SECONDS = 240
 
-COUNTED = re.compile(r"(\d)(?:st|nd|rd)? of (\d)")
 
-
-def prior_z(margin, seconds_left, expected, total=145.0, possession=0):
+def prior_z(margin, seconds_left, expected, total=145.0, possession=0,
+            points_coming=0):
     """Random-walk estimate, as a z-score for the home team. Higher-scoring
     games have more possessions, so more room for the margin to move. The
     constants (fit on seasons before 2025) allow for a last shot: without them a
@@ -39,7 +40,10 @@ def prior_z(margin, seconds_left, expected, total=145.0, possession=0):
     left = np.maximum(seconds_left, 0.0) / REGULATION
     spread = left + 0.083 * np.sqrt(left) + 0.0041
     sd = MARGIN_SD * np.sqrt(spread * np.clip(total, 100, 200) / 145.0)
-    return (margin + 0.3 * possession + expected * left) / sd
+    # Free throws count a little less than their points: the other team usually
+    # gets the ball next.
+    ahead = margin + np.where(points_coming, 0.8 * points_coming, 0.4 * possession)
+    return (ahead + expected * left) / sd
 
 
 def flip(x: np.ndarray) -> np.ndarray:
@@ -51,35 +55,6 @@ def flip(x: np.ndarray) -> np.ndarray:
     return out
 
 
-def after_play(text: str, side: int, scored: bool, ball: int) -> tuple[int, int]:
-    """(who has the ball, free throws still to come), signed 1 home, -1 away.
-    side is the team the play belongs to; ball is who had it before."""
-    t = text.lower()
-    if ("subbing" in t or "substitution" in t or "timeout" in t
-            or "time out" in t or "assist by" in t):
-        return ball, 0
-    if "free throw" in t:
-        if "technical" in t:
-            return ball, 0
-        shot = COUNTED.search(t)
-        if not shot:
-            return 0, 0  # older feeds don't say whether another is coming
-        one_and_one = "1-and-1" in t or "one-and-one" in t or "1 and 1" in t
-        taken, given = int(shot[1]), 2 if one_and_one else int(shot[2])
-        if taken < given and (scored or not one_and_one):
-            return side, side * (given - taken)
-        return (-side if scored else 0), 0
-    if scored or "turnover" in t or "foul" in t:
-        return -side, 0
-    if "steals the ball from" in t:
-        return -side, 0  # listed under the team that lost it
-    if "rebound" in t or "steal" in t or "gains" in t:
-        return side, 0
-    if "miss" in t:
-        return 0, 0
-    return ball, 0
-
-
 def game_states(plays: list, pre: Pregame,
                 who: Lineups | None = None) -> list[tuple[int, list[float]]]:
     """(play index, inputs) for each play with a readable clock and score."""
@@ -88,10 +63,12 @@ def game_states(plays: list, pre: Pregame,
                   who.home.players if who.home else (),
                   who.away.players if who.away else ())
     states, history = [], []
-    home = away = ball = coming = 0
+    home, away, score_clock = 0, 0, None
+    ball, teams = Ball(), {1: who.home, -1: who.away}
     half, last_period = None, None
     fouls, timeouts = {1: 0, -1: 0}, {1: 4, -1: 4}
-    for i, (period, clock, h, a, by_home, text) in enumerate(plays):
+    plays = standardize(plays)
+    for i, (period, clock, h, a, side, text) in enumerate(plays):
         left = ncaa.period_seconds_left(period, clock)
         if left is None:
             continue
@@ -102,12 +79,17 @@ def game_states(plays: list, pre: Pregame,
                 timeouts = {k: min(v, 3) for k, v in timeouts.items()}
         if last_period is not None and period > max(last_period, 2):
             timeouts = {k: v + 1 for k, v in timeouts.items()}
+        if period != last_period:
+            ball = Ball()
         last_period = period
-        scored = False
+        gained = {1: 0, -1: 0}
         if h is not None and a is not None and h >= 0 and a >= 0:
-            scored = h + a > home + away
-            home, away = h, a
-        side = {True: 1, False: -1}.get(by_home, 0)
+            # Plays can be listed out of order, so a score that drops without
+            # the clock moving is an old one, not a correction.
+            if score_clock == (period, clock):
+                h, a = max(h, home), max(a, away)
+            gained = {1: h - home, -1: a - away}
+            home, away, score_clock = h, a, (period, clock)
         floor.play(text, side)
         t = text.lower()
         if "foul" in t and "turnover" not in t and side:
@@ -115,7 +97,14 @@ def game_states(plays: list, pre: Pregame,
         if ("timeout" in t or "time out" in t) and side and not any(
                 w in t for w in ("tv ", "media", "official", "commercial")):
             timeouts[side] = max(0, timeouts[side] - 1)
-        ball, coming = after_play(text, side, scored, ball)
+        now = ncaa.clock_seconds(clock)
+        ball.play(now, side, text, gained, fouls.get(side, 0),
+                  awarded(plays, i) if "foul committed by" in t else None)
+        shooter_pct, points_coming = math.nan, 0.0
+        if ball.shots:
+            team = teams[ball.side]
+            shooter_pct = team.ft_percentage(ball.shooter) if team else AVERAGE_FT
+            points_coming = ball.side * ball.points_coming(shooter_pct)
 
         home_regulars, home_value = floor.summary(1, who.home)
         away_regulars, away_value = floor.summary(-1, who.away)
@@ -129,12 +118,15 @@ def game_states(plays: list, pre: Pregame,
         share_left = left / REGULATION
         states.append((i, [
             margin, left, float(period > 2), pre.expected, pre.total, pre.doubt,
-            float(pre.neutral), ball, coming, fouls[1], fouls[-1],
+            float(pre.neutral), ball.side, ball.side * ball.shots,
+            points_coming, shooter_pct, ball.clock(now),
+            ball.side * ball.after_basket, fouls[1], fouls[-1],
             timeouts[1], timeouts[-1],
             home + away + pre.total * share_left, margin - history[0][1],
             margin - pre.expected * (1 - share_left),
             home_regulars, away_regulars, home_value - away_value,
-            float(prior_z(margin, left, pre.expected, pre.total, ball)),
+            float(prior_z(margin, left, pre.expected, pre.total, ball.side,
+                          points_coming)),
         ]))
     return states
 

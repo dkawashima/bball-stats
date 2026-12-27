@@ -1,6 +1,7 @@
 """API plus a background poller, in one process."""
 import asyncio
 import logging
+import math
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,11 +15,17 @@ from . import ncaa
 from .features import AT, decided, game_states
 from .lineups import Lineups
 from .model import Bundle
+from .playtext import standardize
 from .ratings import Ratings
 from .strength import Pregame, is_neutral
 
 log = logging.getLogger("winprob")
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "20"))
+
+
+def number(value: float, digits: int) -> float | None:
+    """JSON has no NaN."""
+    return None if math.isnan(value) else round(value, digits)
 
 
 class Tracker:
@@ -49,16 +56,21 @@ class Tracker:
         states = game_states(plays, self.pregame[g.id], self.lineups(g))
         if not states:
             return []
-        rows = []
+        rows, acted = [], standardize(plays)
         for (i, state), p in zip(states, self.bundle.model.predict(
                 [s for _, s in states])):
-            period, clock, _, _, by_home, text = plays[i]
+            period, clock, _, _, side, _ = acted[i]
+            text = plays[i][5]
             if decided(period, state):
                 p = float(state[0] > 0)
             rows.append({
                 "period": period, "clock": clock, "margin": state[0],
                 "possession": {1: "home", -1: "away"}.get(state[AT["possession"]]),
-                "by_home_team": by_home, "text": text,
+                "by_home_team": {1: True, -1: False}.get(side),
+                "text": text,
+                "free_throws_coming": int(abs(state[AT["shots_coming"]])),
+                "shooter_pct": number(state[AT["shooter_pct"]], 3),
+                "shot_clock": number(state[AT["shot_clock"]], 0),
                 "home_win_prob": round(float(p), 4),
             })
         return rows

@@ -63,8 +63,8 @@ FOUL = re.compile(r"foul committed by (.+?)\.?$", re.I)
 
 
 def box_scores(plays: list) -> tuple[list, list]:
-    """Home and away [name, starter, minutes, production] rows, rebuilt from the
-    play-by-play. Stat order follows lineups.production()."""
+    """Home and away rows for lineups.Team.add(), rebuilt from the play-by-play.
+    Stat order follows lineups.production()."""
     blank = dict.fromkeys("pts fga fgm fta ftm orb reb ast stl blk to pf".split(), 0)
     stats = {1: {}, -1: {}}
     seconds = {1: {}, -1: {}}
@@ -105,5 +105,7 @@ def box_scores(plays: list) -> tuple[list, list]:
             else:  # steals and blocks are listed under the other team
                 add(-side, who, **{"stl" if what == "steals" else "blk": 1})
     return tuple(
-        [[n, False, s / 60, production(*stats[side].get(n, blank).values())]
-         for n, s in seconds[side].items()] for side in (1, -1))
+        [[n, False, seconds[side].get(n, 0) / 60, production(*row.values()),
+          row["ftm"], row["fta"]]
+         for n in sorted(seconds[side].keys() | stats[side].keys())
+         for row in [stats[side].get(n, blank)]] for side in (1, -1))
