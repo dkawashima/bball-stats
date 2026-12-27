@@ -164,6 +164,16 @@ def game_rows(game: Game, pre) -> tuple[np.ndarray, np.ndarray]:
     return np.array(states, dtype=np.float32), clock[:-1] - clock[1:]
 
 
+def division_one(results: list) -> set[tuple[int, str]]:
+    """(season, team) for Division I teams. The feed lists every game with a
+    Division I team in it, so other teams show up only a few times."""
+    count = Counter((r.season, t) for r in results for t in (r.home, r.away))
+    most = Counter()
+    for (season, _), n in count.items():
+        most[season] = max(most[season], n)
+    return {k for k, n in count.items() if n >= most[k[0]] / 3}
+
+
 def build(games: list[Game], views: list) -> Table:
     with ProcessPoolExecutor() as pool:
         parts = list(pool.map(game_rows, games, [views[g.result] for g in games],

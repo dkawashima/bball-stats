@@ -31,12 +31,15 @@ RUN_SECONDS = 240
 COUNTED = re.compile(r"(\d)(?:st|nd|rd)? of (\d)")
 
 
-def prior_z(margin, seconds_left, expected, total=145.0):
+def prior_z(margin, seconds_left, expected, total=145.0, possession=0):
     """Random-walk estimate, as a z-score for the home team. Higher-scoring
-    games have more possessions, so more room for the margin to move."""
-    root = np.sqrt(np.maximum(seconds_left, 1.0) / REGULATION)
-    sd = MARGIN_SD * np.sqrt(np.clip(total, 100, 200) / 145.0)
-    return (margin / root + expected * root) / sd
+    games have more possessions, so more room for the margin to move. The
+    constants (fit on seasons before 2025) allow for a last shot: without them a
+    one-point lead with seconds left looks nearly certain."""
+    left = np.maximum(seconds_left, 0.0) / REGULATION
+    spread = left + 0.083 * np.sqrt(left) + 0.0041
+    sd = MARGIN_SD * np.sqrt(spread * np.clip(total, 100, 200) / 145.0)
+    return (margin + 0.3 * possession + expected * left) / sd
 
 
 def flip(x: np.ndarray) -> np.ndarray:
@@ -131,7 +134,7 @@ def game_states(plays: list, pre: Pregame,
             home + away + pre.total * share_left, margin - history[0][1],
             margin - pre.expected * (1 - share_left),
             home_regulars, away_regulars, home_value - away_value,
-            float(prior_z(margin, left, pre.expected, pre.total)),
+            float(prior_z(margin, left, pre.expected, pre.total, ball)),
         ]))
     return states
 

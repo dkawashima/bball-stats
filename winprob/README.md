@@ -52,7 +52,8 @@ model uses its own ratings from past results.
    opposite answer.
 
 The inputs are listed at the top of `features.py`. Test results for the shipped
-model are in `models/model.json`.
+model are in `models/model.json`. Training and tests use only games between two
+Division I teams. Ratings use every result.
 
 ## Train
 
@@ -84,6 +85,5 @@ Terraform state is stored locally in `infra/`.
 
 - Live period and clock text has not been checked against a game in progress.
 - Injuries and other absences are only noticed once a lineup takes the floor.
-- Timeouts left are not a model input. Possession is worked out from play text
-  and is sometimes unknown or wrong.
+- Possession is worked out from play text and is sometimes unknown or wrong.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.

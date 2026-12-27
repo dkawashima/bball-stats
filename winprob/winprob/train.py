@@ -98,6 +98,14 @@ def report(name: str, model: Model, t: Table) -> dict:
            "tipoff_brier": brier(p[tip], t.y[tip]),
            "tipoff_accuracy": float(np.mean((p[tip] > 0.5) == t.y[tip])),
            "phases": {}, "calibration": []}
+    # The hardest seconds: up 1-3, the other team has the ball, 10 or fewer left.
+    margin, ball = t.x[:, AT["margin"]], t.x[:, AT["possession"]]
+    m = ((t.x[:, AT["seconds_left"]] <= 10) & (abs(margin) >= 1)
+         & (abs(margin) <= 3) & (margin * ball < 0))
+    if m.any():
+        lead = margin[m] > 0
+        out["late_lead"] = [float(np.mean(np.where(lead, p[m], 1 - p[m]))),
+                            float(np.mean(t.y[m] == lead))]
     left = t.x[:, AT["seconds_left"]]
     for label, low, high in PHASES:
         m = (left > low) & (left <= high) & (t.x[:, AT["overtime"]] == 0)
@@ -118,6 +126,9 @@ def report(name: str, model: Model, t: Table) -> dict:
           f"picks {out['tipoff_accuracy']:.1%} of winners")
     for label, (ours, plain) in out["phases"].items():
         print(f"  {label:15} {ours:.4f} (formula {plain:.4f})")
+    if m_late := out.get("late_lead"):
+        print(f"  up 1-3, other team's ball, last 10 seconds: says {m_late[0]:.3f}, "
+              f"wins {m_late[1]:.3f}")
     print("  predicted -> actual: " + ", ".join(
         f"{a:.2f}->{b:.2f}" for a, b in out["calibration"]))
     return out
@@ -144,10 +155,13 @@ def main() -> None:
     for view, r in zip(views, results):
         view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
     games, players = dataset.load_games(results, ids, a.cache, a.old)
+    members = dataset.division_one(results)
+    games = [g for g in games if all((g.season, team) in members for team in
+             (results[g.result].home, results[g.result].away))]
     t = dataset.build(games, views)
     used = Counter(games[i].season for i in np.unique(t.game))
     for season, n in sorted(Counter(r.season for r in results).items()):
-        print(f"{season}: {n} results, {used[season]} with usable play-by-play")
+        print(f"{season}: {n} results, {used[season]} Division I games with usable play-by-play")
 
     past = t.where(t.season < a.last)
     rounds, cv = choose_rounds(past)
