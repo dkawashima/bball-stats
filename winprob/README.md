@@ -91,7 +91,34 @@ No input may use anything that happened later. Two tests hold that:
 
 ## Deploy to AWS
 
-    ./deploy.sh "$(curl -s https://checkip.amazonaws.com)/32"
+Nothing needs installing: it all runs in the AWS website.
+
+1. Create an account at https://aws.amazon.com (needs a card and a phone).
+   Choose the **Paid plan** if this should keep running: a Free plan account
+   closes when its credits run out or after 6 months. Turn on two-step sign-in
+   (MFA) for it.
+2. In **Billing > Budgets**, make a monthly budget of $60 with an email alert.
+3. Set the region (top right) to **US East (N. Virginia)** and open
+   **CloudShell** (the `>_` icon in the top bar).
+4. Find your own IP at https://checkip.amazonaws.com in your browser, then:
+
+       git clone -b claude/magical-bohr-jkfpba https://github.com/dkawashima/bball-stats
+       cd bball-stats/winprob
+       ./cloudshell.sh <your-ip>/32
+
+   Type `yes` each time Terraform shows its plan. To paper trade as well, first
+   use CloudShell's **Actions > Upload file** for `trader.py`, then
+   `mv ~/trader.py winprob/`.
+5. It prints the API's address and the command that shows whether ESPN's push
+   feed connected.
+
+It costs roughly $50 a month running all the time: about $36 for the recorder,
+$9 for the API and $7 for two public IP addresses, plus a little storage. Keep
+`infra/terraform.tfstate`: Terraform needs it to change or remove anything, and
+CloudShell deletes files 120 days after your last visit.
+
+With Docker, Terraform and AWS credentials on your own computer, run
+`./deploy.sh <your-ip>/32` instead.
 
 This runs two things: the API, and the recorder, which saves its files to a
 private S3 bucket. Outbound traffic is open, which ESPN's push feed needs (port
