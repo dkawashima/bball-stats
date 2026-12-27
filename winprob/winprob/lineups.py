@@ -149,6 +149,13 @@ class Floor:
         elif m := STARTER.match(text):
             on.add(key(m[1]))
 
+    def ft(self, side: int, team: Team | None) -> float:
+        """Average free throw percentage of the players on the floor."""
+        on = self.on[side]
+        if team is None or not 4 <= len(on) <= 6:
+            return float("nan")
+        return sum(team.ft_percentage(n) for n in on) / len(on)
+
     def summary(self, side: int, team: Team | None) -> tuple[float, float]:
         """(usual minutes on the floor, 0-5; production edge over usual).
         Substitution logs have gaps, so four to six tracked players will do."""

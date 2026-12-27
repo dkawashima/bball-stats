@@ -43,11 +43,13 @@ class Pregame:
     doubt: float  # uncertainty of the rating gap, in games^-0.5
     neutral: bool
     edge: float = 0.0  # home court included in expected, before any swap
+    day: int = 75  # days since November 1
 
     def swap(self) -> "Pregame":
         """The same matchup when a source lists the teams the other way round,
         which happens on neutral courts: no home court for either."""
-        return Pregame(-(self.expected - self.edge), self.total, self.doubt, True)
+        return Pregame(-(self.expected - self.edge), self.total, self.doubt, True,
+                       day=self.day)
 
 
 class Strength:
@@ -77,6 +79,11 @@ class Strength:
         out = cls(Settings(**data["settings"]))
         out.margin, out.pace, out.doubt = data["margin"], data["pace"], data["doubt"]
         return out
+
+
+def season_day(day: date) -> int:
+    """Days since November 1."""
+    return (day - date(day.year - (day.month < 7), 11, 1)).days
 
 
 def rate(results: list[Result], settings: Settings | None = None,
@@ -131,8 +138,10 @@ def rate(results: list[Result], settings: Settings | None = None,
         starts = np.flatnonzero(np.r_[True, day[1:] != day[:-1]])
         for start, end in zip(starts, np.r_[starts[1:], len(games)]):
             solve(start, day[start])
-            views += [strength.pregame(r.home, r.away, r.neutral)
-                      for r in games[start:end]]
+            for r in games[start:end]:
+                view = strength.pregame(r.home, r.away, r.neutral)
+                view.day = season_day(r.day)
+                views.append(view)
         solve(len(games), day[-1] + 1)
         final_margin, final_pace = dict(strength.margin), dict(strength.pace)
     return views, strength

@@ -7,14 +7,16 @@ from pathlib import Path
 
 import numpy as np
 
-from . import download, gamezone
+from . import download, espn, gamezone
 from .features import decided, game_states
 from .lineups import Lineups, Team, box_rows
 from .strength import Result, home_cities, is_neutral
 
 
-def same_games(old: list, results: list[Result]) -> dict[int, tuple[int, bool]]:
-    """{index in old: (index in results, home and away swapped)}.
+def same_games(old: list, results: list[Result],
+               alias: dict | None = None) -> dict[int, tuple[int, bool]]:
+    """{index in old: (index in results, home and away swapped)}. The names
+    learned on the way are added to alias.
 
     The sources name teams differently, so match on date and score, and use the
     clear matches to learn which names go together."""
@@ -38,7 +40,7 @@ def same_games(old: list, results: list[Result]) -> dict[int, tuple[int, bool]]:
             home, away = names(found[0])
             votes[g.home, home] += 1
             votes[g.away, away] += 1
-    alias, best = {}, Counter()
+    alias, best = {} if alias is None else alias, Counter()
     for (mine, theirs), n in votes.items():
         if n > best[mine]:
             alias[mine], best[mine] = theirs, n
@@ -71,6 +73,60 @@ def usable(plays: list, home_score: int, away_score: int) -> bool:
     """The feed must reach the final score."""
     scores = [p[2:4] for p in plays if min(p[2] or 0, p[3] or 0) >= 0]
     return bool(scores) and tuple(scores[-1]) == (home_score, away_score)
+
+
+def espn_results(folder: Path, seasons: list[int], alias: dict) -> list[Result]:
+    """Results of seasons before NCAA.com's, under NCAA.com's team names."""
+    name = lambda team: alias.get(team, f"ESPN {team}")
+    return [Result(s, g.day, name(g.home), name(g.away), g.home_score,
+                   g.away_score, g.neutral)
+            for s in seasons for g in espn.schedule(folder, s)]
+
+
+def espn_tables(folder: Path, results: list[Result], views: list,
+                have: set[int]):
+    """One Table per season of games that no other source covered."""
+    teams, members = defaultdict(Team), division_one(results)
+    for season in sorted({r.season for r in results}):
+        teams = next_season(teams)
+        listed, box = espn.schedule(folder, season), espn.boxes(folder, season)
+        offset = next(i for i, r in enumerate(results) if r.season == season)
+        match = same_games(listed, [r for r in results if r.season == season])
+        games, wanted = [], []
+        for i, g in enumerate(listed):
+            b = box.get(g.id) or {"home": [], "away": []}
+            index, swapped = match.get(i, (None, False))
+            if index is not None and index + offset not in have:
+                r = results[index + offset]
+                if (season, r.home) in members and (season, r.away) in members:
+                    wanted.append(g)
+                    games.append(Game(
+                        season, g.day, "espn", index + offset, swapped,
+                        g.home_score > g.away_score,
+                        Lineups(teams[g.home].copy(), teams[g.away].copy(),
+                                [p[0] for p in b["home"] if p[1]],
+                                [p[0] for p in b["away"] if p[1]]), g.plays))
+            teams[g.home].add(b["home"])
+            teams[g.away].add(b["away"])
+        espn.add_plays(folder, season, wanted)
+        kept = []
+        for g, old in zip(games, wanted):
+            if usable(g.plays, old.home_score, old.away_score):
+                if not any("Subbing" in p[5] for p in g.plays):
+                    g.who.home_starters = g.who.away_starters = []  # can't follow
+                kept.append(g)
+        yield season, build(kept, views)
+
+
+def join(tables: list) -> "Table":
+    """Tables with their own game numbers, as one."""
+    out, offset = [], 0
+    for t in tables:
+        t.game += offset
+        offset = t.game.max() + 1
+        out.append(t)
+    return Table(*(np.concatenate([getattr(t, f) for t in out])
+                   for f in ("x", "y", "game", "season", "seconds")))
 
 
 def load_results(seasons: list[int], cache: Path,

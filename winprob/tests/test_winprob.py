@@ -4,7 +4,7 @@ from datetime import date
 import numpy as np
 from fastapi.testclient import TestClient
 
-from winprob import dataset, features, ncaa, service, train
+from winprob import dataset, espn, explain, features, ncaa, service, train
 from winprob.dataset import Result
 from winprob.gamezone import OldGame
 from winprob.lineups import Floor, Lineups, Team
@@ -315,3 +315,52 @@ def test_strength_uses_only_earlier_results():
     again = Strength.from_dict(strength.to_dict())
     assert abs(again.pregame("A", "B", True).expected
                - strength.pregame("A", "B", True).expected) < 0.01
+
+
+def test_espn_wording():
+    w = espn.wording
+    assert w("PersonalFoul", "Foul on Al Bo.") == "Personal foul committed by Al Bo."
+    assert "technical" in w("Technical Foul", "Technical Foul on Al Bo.").lower()
+    assert w("MadeFreeThrow", "Al Bo missed Free Throw.") == "Al Bo misses free throw."
+    assert w("MadeFreeThrow", " made Free Throw.") == "makes free throw."
+    assert w("Substitution", "Al Bo subbing in for Duke") == "Subbing in for Duke-Al Bo"
+    foul = [2, "05:00", 50, 50, False, w("PersonalFoul", "Foul on C D.")]
+    shot = [2, "05:00", 51, 50, True, w("MadeFreeThrow", "Al Bo made Free Throw.")]
+    s = track(foul, shot)
+    assert (s["shots_coming"], s["away_fouls"]) == (1, 1)
+
+
+def test_game_stats_count_repeated_plays_once():
+    three = [1, "10:00", 3, 0, True, "A makes three point jump shot"]
+    again = [1, "10:00", 3, 0, True, "A makes three point jumpshot (B assists)"]
+    assert abs(track(three, again)["three_luck"] - 3 * (1 - 0.34)) < 1e-9
+    s = track([1, "09:00", 0, 0, True, "A misses two point layup"],
+              [1, "08:58", 0, 0, True, "B defensive rebound"],
+              [1, "08:50", 0, 0, True, "B turnover (bad pass)"])
+    assert s["rebound_edge"] == 1 and s["turnover_edge"] == -1
+
+
+def test_foul_trouble():
+    team = Team()
+    team.add([["A", True, 40, 20, 0, 0], ["B", True, 160, 20, 0, 0]])
+    plays = [[1, f"1{5 - i}:00", 0, 0, False, "A personal foul (C draws the foul)"]
+             for i in range(3)]
+    assert track(*plays, home=team)["foul_trouble"] < -1  # bad for the home team
+
+
+def test_shapley_values_add_up():
+    x = np.array([s for _, s in features.game_states(PLAYS[:-1], PRE)])
+    model, y = Model(), np.ones(len(x))
+    small = {k: explain.GROUPS[k] for k in ("score margin", "time left", "pace",
+                                            "team strength and court",
+                                            "possession and shot clock",
+                                            "free throws to come")}
+    full, explain.GROUPS = explain.GROUPS, small
+    try:
+        out = explain.per_group(model, x, y, x)
+    finally:
+        explain.GROUPS = full
+    gap = out["knowing nothing"] - out["full model"]
+    assert abs(sum(out[k] for k in small) - gap) < 1e-9
+    grouped = [n for g in full.values() for n in g] + ["versus_expected", "prior_z"]
+    assert sorted(grouped) == sorted(features.NAMES)

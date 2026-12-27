@@ -28,9 +28,10 @@ def awarded(plays: list, i: int) -> tuple[int, bool, str]:
         t = text.lower()
         if "free throw" in t and "technical" not in t:
             shot, who = COUNTED.search(t), SHOOTER.match(text)
+            name = who[1] if who else ""
             if "1-and-1" in t:
-                return 2, True, who[1]
-            return (int(shot[2]) if shot else -1), False, who[1]
+                return 2, True, name
+            return (int(shot[2]) if shot else -1), False, name
         if "foul" in t:
             break
     return 0, False, ""

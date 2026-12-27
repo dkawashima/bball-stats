@@ -1,10 +1,12 @@
 """Turn a play-by-play into model inputs. Training and live use share this."""
 import math
+import re
+from collections import Counter
 
 import numpy as np
 
 from . import ncaa
-from .lineups import AVERAGE_FT, Floor, Lineups
+from .lineups import AVERAGE_FT, Floor, Lineups, key
 from .playtext import standardize
 from .possession import Ball, awarded
 from .strength import Pregame
@@ -22,6 +24,8 @@ INPUTS = [
     ("home_timeouts", 1, 0), ("away_timeouts", 1, 0),
     ("projected_total", 1, 0), ("run", -1, 0), ("versus_expected", -1, 0),
     ("home_regulars", 1, 0), ("away_regulars", 1, 0), ("lineup_edge", -1, 0),
+    ("three_luck", -1, 0), ("turnover_edge", -1, 0), ("rebound_edge", -1, 0),
+    ("foul_trouble", -1, 0), ("floor_ft", -1, 0), ("season_day", 1, 0),
     ("prior_z", -1, 1),
 ]
 NAMES = [n for n, _, _ in INPUTS]
@@ -55,6 +59,52 @@ def flip(x: np.ndarray) -> np.ndarray:
     return out
 
 
+THREE = re.compile(r"\b(?:three|3)[- ]point")
+FOULER = re.compile(r"committed by (.+?)\.?$|^(.+?) (?:personal|shooting|offensive|flagrant) foul")
+AVERAGE_THREE = 0.34
+
+
+class Tally:
+    """Counts from this game, as home minus away. Plays listed twice count once."""
+
+    def __init__(self, home, away):
+        self.teams = {1: home, -1: away}
+        self.seen = set()
+        self.luck = self.turnovers = self.rebounds = 0.0
+        self.fouls = {1: Counter(), -1: Counter()}
+
+    def play(self, when: tuple, side: int, text: str, missed: int) -> None:
+        """missed: the side whose missed shot is still loose."""
+        t = text.lower()
+        if not side:
+            return
+        what = ("three" if THREE.search(t) and ("makes" in t or "misses" in t)
+                else "turnover" if "turnover" in t else "rebound" if "rebound" in t
+                else "foul" if "foul" in t else None)
+        if not what or (when, side, what) in self.seen:
+            return
+        self.seen.add((when, side, what))
+        if what == "three":
+            self.luck += side * 3 * (("makes" in t) - AVERAGE_THREE)
+        elif what == "turnover":
+            self.turnovers -= side
+        elif what == "rebound":
+            self.rebounds += side * (side == missed)
+        elif m := FOULER.search(text):
+            self.fouls[side][key(m[1] or m[2])] += 1
+
+    def trouble(self, share_played: float) -> float:
+        """Fouls beyond a normal pace, weighted by how much each player usually
+        plays. Positive when the away team is in more trouble."""
+        def side(s):
+            team = self.teams[s]
+            if not team or not team.games:
+                return 0.0
+            return sum(team.share(n) * max(0.0, f - 0.5 - 4.5 * share_played)
+                       for n, f in self.fouls[s].items())
+        return side(-1) - side(1)
+
+
 def game_states(plays: list, pre: Pregame,
                 who: Lineups | None = None) -> list[tuple[int, list[float]]]:
     """(play index, inputs) for each play with a readable clock and score."""
@@ -65,6 +115,7 @@ def game_states(plays: list, pre: Pregame,
     states, history = [], []
     home, away, score_clock = 0, 0, None
     ball, teams = Ball(), {1: who.home, -1: who.away}
+    tally = Tally(who.home, who.away)
     half, last_period = None, None
     fouls, timeouts = {1: 0, -1: 0}, {1: 4, -1: 4}
     plays = standardize(plays)
@@ -98,6 +149,8 @@ def game_states(plays: list, pre: Pregame,
                 w in t for w in ("tv ", "media", "official", "commercial")):
             timeouts[side] = max(0, timeouts[side] - 1)
         now = ncaa.clock_seconds(clock)
+        loose = ball.missed if not ball.side and not ball.shots else 0
+        tally.play((period, clock), side, text, loose)
         ball.play(now, side, text, gained, fouls.get(side, 0),
                   awarded(plays, i) if "foul committed by" in t else None)
         shooter_pct, points_coming = math.nan, 0.0
@@ -125,6 +178,9 @@ def game_states(plays: list, pre: Pregame,
             home + away + pre.total * share_left, margin - history[0][1],
             margin - pre.expected * (1 - share_left),
             home_regulars, away_regulars, home_value - away_value,
+            tally.luck, tally.turnovers, tally.rebounds,
+            tally.trouble(min(1.0, played / REGULATION)),
+            floor.ft(1, who.home) - floor.ft(-1, who.away), float(pre.day),
             float(prior_z(margin, left, pre.expected, pre.total, ball.side,
                           points_coming)),
         ]))

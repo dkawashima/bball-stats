@@ -26,6 +26,7 @@ class OldGame:
     away_score: int
     neutral: bool
     plays: list
+    id: int | None = None
 
 
 def read_game(path: Path) -> OldGame | None:
