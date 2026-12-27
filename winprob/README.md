@@ -9,6 +9,8 @@ after every play of each men's Division I game.
 | `winprob/gamezone.py` | Older play-by-play from the public gamezoneR-data set |
 | `winprob/download.py` | Cached downloads of past seasons |
 | `winprob/strength.py` | Team ratings from final scores, refit daily |
+| `winprob/playtext.py` | Turns every play-by-play wording into one |
+| `winprob/possession.py` | Possession, shot clock and free throws to come |
 | `winprob/lineups.py` | Who is on the floor and how much they usually play |
 | `winprob/ratings.py` | Optional KenPom or Evan Miya numbers from CSV files |
 | `winprob/features.py` | Play-by-play to model inputs |
@@ -85,5 +87,6 @@ Terraform state is stored locally in `infra/`.
 
 - Live period and clock text has not been checked against a game in progress.
 - Injuries and other absences are only noticed once a lineup takes the floor.
-- Possession is worked out from play text and is sometimes unknown or wrong.
+- Possession and the shot clock are estimated from play text: the feed has
+  neither. A made free throw only shows up when the score changes.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.
