@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from .ratings import HOME_EDGE, MARGIN_SD
+from .strength import Strength
 
 REGULATION = 40 * 60
 
@@ -21,13 +22,16 @@ def features(margin: float, seconds_left: float,
 
 
 class Model:
-    def __init__(self, weights: list[float] | None = None):
+    def __init__(self, weights: list[float] | None = None,
+                 team_ratings: dict[str, float] | None = None):
         self.weights = weights
+        self.strength = Strength(team_ratings)
 
     @classmethod
     def load(cls, path: str | None) -> "Model":
         if path and Path(path).exists():
-            return cls(json.loads(Path(path).read_text())["weights"])
+            data = json.loads(Path(path).read_text())
+            return cls(data["weights"], data.get("team_ratings"))
         return cls()
 
     def predict(self, margin: float, seconds_left: float,

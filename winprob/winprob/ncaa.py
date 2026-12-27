@@ -85,11 +85,12 @@ def parse_scoreboard(data: dict) -> list[Game]:
     return games
 
 
-def parse_plays(data: dict) -> list[tuple[int, str, int, int]]:
-    """(period number, clock, home score, away score) for every play."""
+def parse_plays(data: dict) -> list[list]:
+    """[period, clock, home score, away score, by home team, text] per play."""
     pbp = data["data"]["playbyplay"] or {}
-    return [(per["periodNumber"], play["clock"],
-             play["homeScore"], play["visitorScore"])
+    return [[per["periodNumber"], play["clock"],
+             play["homeScore"], play["visitorScore"],
+             play.get("isHome"), play.get("eventDescription") or ""]
             for per in pbp.get("periods") or []
             for play in per["playbyplayStats"]]
 

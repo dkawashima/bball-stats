@@ -90,7 +90,8 @@ class Ratings:
             self.unmatched.add(team)
         return None
 
-    def expected_margin(self, home: str, away: str, day: date) -> float:
+    def expected_margin(self, home: str, away: str, day: date,
+                        fallback: float = HOME_EDGE) -> float:
         """Home points minus away points expected before tip-off."""
         p = self._pregame_prob(home, away, day)
         if p is not None:
@@ -98,5 +99,5 @@ class Ratings:
             return MARGIN_SD * NormalDist().inv_cdf(p)
         a, b = self.get(home, day), self.get(away, day)
         if a is None or b is None:
-            return HOME_EDGE
+            return fallback
         return HOME_EDGE + PER_GAME * (a - b)

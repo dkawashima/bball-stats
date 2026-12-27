@@ -1,14 +1,16 @@
 # Real-time college basketball win probability
 
-A service that polls NCAA.com's scoreboard every 20 s and serves a home-team win
-probability for each men's Division I game.
+A service that polls NCAA.com every 20 s and serves a home-team win probability
+after every play of each men's Division I game.
 
 | File | What it does |
 |---|---|
 | `winprob/ncaa.py` | NCAA.com data feed (undocumented; fix here if it breaks) |
 | `winprob/model.py` | Score, clock and expected margin to probability |
 | `winprob/ratings.py` | Team ratings from CSV files |
-| `winprob/train.py` | Backfills past games and fits a logistic regression |
+| `winprob/strength.py` | Team ratings built from past results |
+| `winprob/download.py` | Cached download of past seasons |
+| `winprob/train.py` | Fits and tests the model |
 | `winprob/service.py` | Poller and API: `/games`, `/games/{id}`, `/health` |
 | `infra/`, `deploy.sh` | AWS: ECR and one Fargate task |
 
@@ -32,14 +34,22 @@ Put KenPom or Evan Miya CSV exports in `models/ratings/`, one snapshot per date,
 for example `kenpom-2026-01-05.csv`. Training uses the latest snapshot dated
 before each game, so weekly snapshots through the season work well. The files
 are git-ignored but are copied into the Docker image. For live games, add a
-fresh snapshot and redeploy. Without ratings, only home court is used.
+fresh snapshot and redeploy. Without these files, the
+model uses its own ratings from past results.
 
 ## Train
 
-    python -m winprob.train --start 20251103 --end 20260315
+    python -m winprob.train --first 2021 --last 2025
 
-Writes `models/model.json`, which the next image build includes. Without it the
-service uses a formula-based prior.
+A season is named by the year it starts in. This downloads every result and all
+available play-by-play (slow the first time, then cached in `data/`), then:
+
+1. builds team ratings from final scores, each game rated only on earlier results;
+2. fits win probability on every play of every season but the last;
+3. tests on the last season, and writes `models/model.json`.
+
+NCAA has little play-by-play before 2024-25, so older seasons mostly
+contribute results. Rerun during the season to refresh the team ratings.
 
 ## Deploy to AWS
 
@@ -56,5 +66,4 @@ Terraform state is stored locally in `infra/`.
 - Live period and clock text has not been checked against a game in progress.
 - Neutral-site games still get the home-court edge.
 - Possession, fouls and timeouts are not model inputs.
-- History is in memory and is lost on restart.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.
