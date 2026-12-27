@@ -14,7 +14,7 @@ import httpx
 
 from . import ncaa
 
-WORKERS = 4  # keep the load on NCAA's servers modest
+WORKERS = 8  # keep the load on NCAA's servers modest
 
 
 def season_dates(season: int, until: date) -> list[date]:
@@ -67,6 +67,16 @@ def save_plays(client: httpx.Client, game_id: str, cache: Path) -> bool:
     return True
 
 
+def save_day(client: httpx.Client, pool: ThreadPoolExecutor,
+             games: list[ncaa.Game], cache: Path) -> None:
+    """NCAA has no play-by-play for many older dates: sample before fetching."""
+    save = lambda g: save_plays(client, g.id, cache)
+    sample = games[::max(1, len(games) // 8)]
+    list(pool.map(save, sample))
+    if any(load_plays(cache, g.id) for g in sample):
+        list(pool.map(save, games))
+
+
 def load_plays(cache: Path, game_id: str) -> list:
     path = plays_path(cache, game_id)
     if not path.exists():
@@ -85,9 +95,15 @@ def download(seasons: list[int], cache: Path, until: date,
                          if g.id not in seen and g.home_score != g.away_score]
                 seen.update(g.id for g in games)
                 if plays:
-                    list(pool.map(
-                        lambda g: save_plays(client, g.id, cache), games))
+                    save_day(client, pool, games, cache)
                 found += [(season, day, g) for g in games]
                 if day.day == 1:
                     print(day, len(found), "games", flush=True)
     return found
+
+
+if __name__ == "__main__":
+    # python -m winprob.download 2025 2024 ...   (in the order given)
+    import sys
+    download([int(s) for s in sys.argv[1:]], Path("data"),
+             ncaa.game_day() - timedelta(days=1))

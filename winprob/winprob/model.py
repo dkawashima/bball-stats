@@ -1,46 +1,44 @@
-"""Home-team win probability from score, clock and expected margin.
+"""Home win probability for game states built by features.game_states().
 
-With no trained model file, falls back to a Brownian-motion prior: the final
-margin is normal around (current margin + expected margin over the time left).
+Averages a set of LightGBM models. With no trained models it falls back to a
+Brownian-motion formula.
 """
 import json
-import math
 from pathlib import Path
 
-from .ratings import HOME_EDGE, MARGIN_SD
+import lightgbm as lgb
+import numpy as np
+
+from .features import NAMES
 from .strength import Strength
 
-REGULATION = 40 * 60
-
-
-def features(margin: float, seconds_left: float,
-             expected: float = HOME_EDGE) -> list[float]:
-    """expected is the pregame home margin."""
-    frac = max(seconds_left, 1.0) / REGULATION
-    root = math.sqrt(frac)
-    return [1.0, margin / root, expected * root]
+PRIOR_Z = NAMES.index("prior_z")
+MARGIN = NAMES.index("margin")
+SECONDS_LEFT = NAMES.index("seconds_left")
+OVERTIME = NAMES.index("overtime")
 
 
 class Model:
-    def __init__(self, weights: list[float] | None = None,
+    def __init__(self, boosters: list | None = None, slope: float = 1.6,
                  team_ratings: dict[str, float] | None = None):
-        self.weights = weights
+        self.boosters = boosters or []
+        # Log-odds per unit of prior_z; the trees correct this starting point.
+        self.slope = slope
         self.strength = Strength(team_ratings)
 
     @classmethod
-    def load(cls, path: str | None) -> "Model":
-        if path and Path(path).exists():
-            data = json.loads(Path(path).read_text())
-            return cls(data["weights"], data.get("team_ratings"))
-        return cls()
+    def load(cls, folder: str | Path) -> "Model":
+        info = Path(folder) / "model.json"
+        if not info.exists():
+            return cls()
+        data = json.loads(info.read_text())
+        return cls([lgb.Booster(model_file=str(Path(folder) / name))
+                    for name in data["files"]],
+                   data["slope"], data["team_ratings"])
 
-    def predict(self, margin: float, seconds_left: float,
-                final: bool = False, expected: float = HOME_EDGE) -> float:
-        if final:
-            return 1.0 if margin > 0 else 0.0
-        x = features(margin, seconds_left, expected)
-        if self.weights is None:
-            z = (x[1] + x[2]) / MARGIN_SD
-            return 0.5 * (1 + math.erf(z / math.sqrt(2)))
-        z = sum(w * v for w, v in zip(self.weights, x))
-        return 1 / (1 + math.exp(-max(-35.0, min(35.0, z))))
+    def predict(self, states: list | np.ndarray) -> np.ndarray:
+        x = np.asarray(states, dtype=float)
+        base = self.slope * x[:, PRIOR_Z]
+        raw = [base + b.predict(x, raw_score=True) for b in self.boosters] or [base]
+        p = np.mean([1 / (1 + np.exp(-np.clip(r, -35, 35))) for r in raw], axis=0)
+        return p

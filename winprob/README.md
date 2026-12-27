@@ -6,7 +6,8 @@ after every play of each men's Division I game.
 | File | What it does |
 |---|---|
 | `winprob/ncaa.py` | NCAA.com data feed (undocumented; fix here if it breaks) |
-| `winprob/model.py` | Score, clock and expected margin to probability |
+| `winprob/features.py` | Play-by-play to model inputs: margin, time, possession, fouls, expected margin |
+| `winprob/model.py` | The set of LightGBM models |
 | `winprob/ratings.py` | Team ratings from CSV files |
 | `winprob/strength.py` | Team ratings built from past results |
 | `winprob/download.py` | Cached download of past seasons |
@@ -25,9 +26,8 @@ after every play of each men's Division I game.
 
 **Evan Miya win probabilities** (preferred): save them as
 `models/ratings/pregame-<anything>.csv` with columns
-`date,home,away,home_win_prob`. The home team's probability at tip-off then
-matches that number under the built-in formula; a trained model may differ a
-little. Training needs them for past games, and live use needs today's.
+`date,home,away,home_win_prob`. They are turned into an expected margin, so
+the model's tip-off probability will be close to them but not identical. Training needs them for past games, and live use needs today's.
 
 **Ratings**, for games without a probability:
 Put KenPom or Evan Miya CSV exports in `models/ratings/`, one snapshot per date,
@@ -45,8 +45,11 @@ A season is named by the year it starts in. This downloads every result and all
 available play-by-play (slow the first time, then cached in `data/`), then:
 
 1. builds team ratings from final scores, each game rated only on earlier results;
-2. fits win probability on every play of every season but the last;
-3. tests on the last season, and writes `models/model.json`.
+2. trains five LightGBM models on every play and averages them, with the number
+   of trees chosen by cross-validated Brier score;
+3. tests on the last season, which that training never saw;
+4. refits on all the seasons, tests again on any later games, and writes the
+   shipped model to `models/`.
 
 NCAA has little play-by-play before 2024-25, so older seasons mostly
 contribute results. Rerun during the season to refresh the team ratings.
@@ -65,5 +68,6 @@ Terraform state is stored locally in `infra/`.
 
 - Live period and clock text has not been checked against a game in progress.
 - Neutral-site games still get the home-court edge.
-- Possession, fouls and timeouts are not model inputs.
+- Timeouts left are not a model input. Possession is worked out from play text
+  and is sometimes unknown or wrong.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.

@@ -11,6 +11,7 @@ import httpx
 from fastapi import FastAPI, HTTPException
 
 from . import ncaa
+from .features import decided, game_states, prior_z
 from .model import Model
 from .ratings import Ratings
 
@@ -27,18 +28,28 @@ class Tracker:
 
     def score_plays(self, plays: list, expected: float) -> list[dict]:
         """Home win probability after every play."""
+        states = game_states(plays, expected)
+        if not states:
+            return []
         rows = []
-        for period, clock, home, away, by_home, text in plays:
-            left = ncaa.period_seconds_left(period, clock)
-            if left is None or home < 0:  # the feed uses -99 for unknown scores
-                continue
+        for (i, state), p in zip(states, self.model.predict([s for _, s in states])):
+            period, clock, _, _, by_home, text = plays[i]
+            if decided(period, state):
+                p = float(state[0] > 0)
             rows.append({
-                "period": period, "clock": clock, "home_score": home,
-                "away_score": away, "by_home_team": by_home, "text": text,
-                "home_win_prob": round(self.model.predict(
-                    home - away, left, expected=expected), 4),
+                "period": period, "clock": clock, "margin": state[0],
+                "possession": {1: "home", -1: "away"}.get(state[4]),
+                "by_home_team": by_home, "text": text,
+                "home_win_prob": round(float(p), 4),
             })
         return rows
+
+    def from_scoreboard(self, g: ncaa.Game, expected: float) -> float:
+        """Used before any plays arrive."""
+        margin = g.home_score - g.away_score
+        z = prior_z(margin, g.seconds_left, expected)
+        state = [margin, g.seconds_left, 0.0, expected, 0, 0, 0, z]
+        return round(float(self.model.predict([state])[0]), 4)
 
     def update(self, games: list[ncaa.Game], plays: dict[str, list]) -> None:
         current = {}
@@ -62,12 +73,10 @@ class Tracker:
             if g.state == "post":
                 if g.home_score != g.away_score:
                     row["home_win_prob"] = float(g.home_score > g.away_score)
-            elif g.seconds_left is not None:
-                row["home_win_prob"] = round(self.model.predict(
-                    g.home_score - g.away_score, g.seconds_left,
-                    expected=expected), 4)
             elif row["plays"]:
                 row["home_win_prob"] = row["plays"][-1]["home_win_prob"]
+            elif g.seconds_left is not None:
+                row["home_win_prob"] = self.from_scoreboard(g, expected)
             else:
                 log.warning("unreadable clock: %r %r", g.period, g.clock)
             current[g.id] = row
@@ -100,7 +109,7 @@ class Tracker:
                 await asyncio.sleep(POLL_SECONDS)
 
 
-tracker = Tracker(Model.load(os.getenv("MODEL_PATH", "models/model.json")),
+tracker = Tracker(Model.load(os.getenv("MODEL_DIR", "models")),
                   Ratings(os.getenv("RATINGS_DIR", "models/ratings")))
 
 
@@ -118,7 +127,7 @@ app = FastAPI(title="CBB win probability", lifespan=lifespan)
 def health():
     age = None if tracker.last_success is None else time.time() - tracker.last_success
     return {"ok": True, "seconds_since_poll": age,
-            "trained_model": tracker.model.weights is not None}
+            "trained_model": bool(tracker.model.boosters)}
 
 
 @app.get("/games")

@@ -4,8 +4,8 @@ from datetime import date
 import numpy as np
 from fastapi.testclient import TestClient
 
-from winprob import ncaa, service, train
-from winprob.model import Model, features
+from winprob import features, ncaa, service, train
+from winprob.model import Model
 from winprob.ratings import Ratings
 
 
@@ -18,6 +18,25 @@ def scoreboard(state="I", period="2nd", clock="5:00", home=60, away=55):
         "teams": [team(True, "Home U", home), team(False, "Away St", away)]}]}}
 
 
+def state(margin, left, expected=3.0):
+    return [margin, left, 0, expected, 0, 0, 0,
+            features.prior_z(margin, left, expected)]
+
+
+def p(margin, left, expected=3.0):
+    return Model().predict([state(margin, left, expected)])[0]
+
+
+PLAYS = [[1, "20:00", 0, 0, True, "A vs B (Home U gains possession)"],
+         [1, "19:40", 0, 2, False, "C makes two point layup"],
+         [1, "19:20", 0, 2, False, "C shooting foul (A draws the foul)"],
+         [1, "19:20", 1, 2, True, "A makes regular free throw 1 of 2"],
+         [1, "19:20", 1, 2, True, "A misses regular free throw 2 of 2"],
+         [1, "19:18", 1, 2, False, "C defensive rebound"],
+         [2, "05:00", -99, -99, False, "C turnover (bad pass)"],
+         [2, "00:00", 60, 55, True, "End of 2nd."]]
+
+
 def test_seconds_left():
     assert ncaa.seconds_left("pre", "", "") == 2400
     assert ncaa.seconds_left("in", "1st", "20:00") == 2400
@@ -28,55 +47,66 @@ def test_seconds_left():
     assert ncaa.seconds_left("in", "??", "") is None
 
 
-def test_prior_behaves():
-    m = Model()
-    assert m.predict(0, 2400) > 0.5  # home court
-    assert m.predict(5, 60) > m.predict(5, 1200) > 0.5
-    assert m.predict(-1, 0, final=True) == 0.0
+def test_formula_behaves():
+    assert p(0, 2400) > 0.5  # home court
+    assert p(5, 60) > p(5, 1200) > 0.5
+    assert p(0, 2400, 10) > p(0, 2400, 3)
+
+
+def test_states_follow_possession_fouls_and_score():
+    states = [s for _, s in features.game_states(PLAYS, 3.0)]
+    at = features.NAMES.index
+    assert [s[at("possession")] for s in states[:7]] == [1, 1, 1, 1, 0, -1, 1]
+    assert states[3][at("away_fouls")] == 1
+    assert states[6][at("away_fouls")] == 0  # reset at halftime
+    assert states[6][at("margin")] == -1  # -99 means unknown: keep the last score
+
+
+def test_training_rows():
+    game = ncaa.parse_scoreboard(scoreboard(state="F"))[0]
+    rows = train.game_rows(PLAYS, game, 3.0)
+    assert len(rows) == 7  # the final buzzer is already decided
+    game.home_score = 99  # play-by-play stops short of the final
+    assert train.game_rows(PLAYS, game, 3.0) == []
+
+
+def test_training_and_saved_model(tmp_path):
+    rng = np.random.default_rng(0)
+    x, y = [], []
+    for _ in range(4000):
+        margin, left = rng.integers(-20, 21), rng.uniform(1, 2400)
+        x.append(state(margin, left))
+        y.append(float(rng.random() < p(margin, left)))
+    x, y = np.array(x), np.array(y)
+    params = train.PARAMS | {"min_data_in_leaf": 50}
+    model = train.train(x, y, 20, 2, params)
+    assert train.brier(model.predict(x), y) < 0.2
+    assert model.predict([state(8, 300)])[0] > 0.8
 
 
 def test_tracker_scores_every_play():
     t = service.Tracker(Model())
-    plays = [[1, "20:00", 0, 0, True, "Jump ball"], [1, "19:40", 0, 2, False, "Layup"],
-             [2, "05:00", -99, -99, None, "bad row"], [2, "05:00", 60, 55, True, "Foul"]]
     games = ncaa.parse_scoreboard(scoreboard())
     assert t.needs_plays(games[0])
-    t.update(games, {"1": plays})
-    probs = [p["home_win_prob"] for p in t.games["1"]["plays"]]
-    assert len(probs) == 3 and probs[1] < probs[0] < probs[2]
-    # Unreadable scoreboard clock: fall back to the latest play.
-    t.update(ncaa.parse_scoreboard(scoreboard(period="??")), {})
+    t.update(games, {"1": PLAYS[:-1]})
+    probs = [q["home_win_prob"] for q in t.games["1"]["plays"]]
+    assert len(probs) == 7 and probs[1] < probs[0]
     assert t.games["1"]["home_win_prob"] == probs[-1]
     done = ncaa.parse_scoreboard(scoreboard(state="F", period="FINAL", clock=""))
-    t.update(done, {"1": plays})
+    t.update(done, {"1": PLAYS})
+    assert t.games["1"]["plays"][-1]["home_win_prob"] == 1.0
     assert t.games["1"]["home_win_prob"] == 1.0
     assert not t.needs_plays(done[0])
     t.update(ncaa.parse_scoreboard(scoreboard(state="F", home=0, away=0)), {})
     assert t.games["1"]["home_win_prob"] is None
 
 
-def test_fit_learns_that_leading_helps():
-    rng = np.random.default_rng(0)
-    rows, wins = [], []
-    for _ in range(2000):
-        margin, left = rng.integers(-20, 21), rng.uniform(1, 2400)
-        rows.append(features(margin, left))
-        wins.append(float(rng.random() < Model().predict(margin, left)))
-    x, y = np.array(rows), np.array(wins)
-    w = train.fit(x, y).tolist()
-    assert Model(w).predict(8, 300) > 0.8
-    assert train.log_loss(Model(), x, y) < 0.6
-
-
-def test_game_rows():
-    play = lambda h, a: {"clock": "01:00", "homeScore": h, "visitorScore": a}
-    pbp = {"data": {"playbyplay": {"periods": [
-        {"periodNumber": 2, "playbyplayStats": [play(0, 2), play(60, 55)]}]}}}
-    plays = ncaa.parse_plays(pbp)
-    game = ncaa.parse_scoreboard(scoreboard(state="F"))[0]
-    assert [r[1] for r in train.game_rows(plays, game)] == [1, 1]
-    game.home_score = 99  # play-by-play stops short of the final
-    assert train.game_rows(plays, game) == []
+def test_scoreboard_only():
+    t = service.Tracker(Model())
+    t.update(ncaa.parse_scoreboard(scoreboard()), {})
+    assert 0.5 < t.games["1"]["home_win_prob"] < 1
+    t.update(ncaa.parse_scoreboard(scoreboard(period="??")), {})
+    assert t.games["1"]["home_win_prob"] is None
 
 
 def test_season_year(monkeypatch):
@@ -91,11 +121,10 @@ def test_api(monkeypatch):
     async def idle():
         pass
     monkeypatch.setattr(service.tracker, "run", idle)
-    service.tracker.update(ncaa.parse_scoreboard(scoreboard()),
-                           {"1": [[2, "05:00", 60, 55, True, "Foul"]]})
+    service.tracker.update(ncaa.parse_scoreboard(scoreboard()), {"1": PLAYS[:-1]})
     with TestClient(service.app) as client:
         assert client.get("/health").json()["ok"]
-        assert 0.5 < client.get("/games").json()[0]["home_win_prob"] < 1
+        assert 0 < client.get("/games").json()[0]["home_win_prob"] < 1
         assert client.get("/games/1").json()["plays"]
         assert client.get("/games/nope").status_code == 404
 
@@ -110,22 +139,17 @@ def test_ratings_use_only_earlier_snapshots(tmp_path):
     assert r.get("Home State", date(2026, 1, 8)) == 20
     assert r.get("Home St.", date(2026, 1, 9)) == 30
     assert r.expected_margin("Home St.", "St. John's", date(2026, 1, 9)) == 24
-    assert r.expected_margin("Nobody", "St. John's", date(2026, 1, 9)) == 3
+    assert r.expected_margin("Nobody", "St. John's", date(2026, 1, 9), 7.5) == 7.5
 
 
-def test_stronger_team_starts_higher():
-    m = Model()
-    assert m.predict(0, 2400, expected=10) > m.predict(0, 2400) > 0.5
-
-
-def test_pregame_probability_sets_the_starting_point(tmp_path):
+def test_pregame_probability_becomes_a_margin(tmp_path):
     (tmp_path / "pregame-miya.csv").write_text(
         "date,home,away,home_win_prob\n2026-01-09,Home St.,Away,80%\n")
     r = Ratings(tmp_path)
     day = date(2026, 1, 9)
-    expected = r.expected_margin("Home St.", "Away", day)
-    assert abs(Model().predict(0, 2400, expected=expected) - 0.8) < 1e-9
-    assert r.expected_margin("Away", "Home St.", day) == -expected
+    margin = r.expected_margin("Home St.", "Away", day)
+    assert abs(margin - 11 * 0.8416) < 0.01
+    assert r.expected_margin("Away", "Home St.", day) == -margin
 
 
 def test_strength_uses_only_earlier_results():
