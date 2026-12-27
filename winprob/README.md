@@ -6,12 +6,15 @@ after every play of each men's Division I game.
 | File | What it does |
 |---|---|
 | `winprob/ncaa.py` | NCAA.com data feed (undocumented; fix here if it breaks) |
-| `winprob/features.py` | Play-by-play to model inputs: margin, time, possession, fouls, expected margin |
+| `winprob/gamezone.py` | Older play-by-play from the public gamezoneR-data set |
+| `winprob/download.py` | Cached downloads of past seasons |
+| `winprob/strength.py` | Team ratings from final scores, refit daily |
+| `winprob/lineups.py` | Who is on the floor and how much they usually play |
+| `winprob/ratings.py` | Optional KenPom or Evan Miya numbers from CSV files |
+| `winprob/features.py` | Play-by-play to model inputs |
+| `winprob/dataset.py` | Joins everything into training rows |
 | `winprob/model.py` | The set of LightGBM models |
-| `winprob/ratings.py` | Team ratings from CSV files |
-| `winprob/strength.py` | Team ratings built from past results |
-| `winprob/download.py` | Cached download of past seasons |
-| `winprob/train.py` | Fits and tests the model |
+| `winprob/train.py` | Trains, tests and saves the model |
 | `winprob/service.py` | Poller and API: `/games`, `/games/{id}`, `/health` |
 | `infra/`, `deploy.sh` | AWS: ECR and one Fargate task |
 
@@ -37,22 +40,35 @@ are git-ignored but are copied into the Docker image. For live games, add a
 fresh snapshot and redeploy. Without these files, the
 model uses its own ratings from past results.
 
+## How the model works
+
+1. **Before the game**, a ridge regression on final scores rates every team,
+   using only earlier days. The rating gap plus home court (none on neutral
+   courts) is the expected margin.
+2. **At every play**, a random-walk formula turns margin, time left and expected
+   margin into a starting probability.
+3. **Five LightGBM models** correct that starting point and are averaged. Every
+   play is scored from both benches, so swapping the teams gives exactly the
+   opposite answer.
+
+The inputs are listed at the top of `features.py`. Test results for the shipped
+model are in `models/model.json`.
+
 ## Train
 
-    python -m winprob.train --first 2021 --last 2025
+    git clone --depth 1 https://github.com/JackLich10/gamezoneR-data ../../gamezoneR-data
+    for kind in plays cities boxes; do
+      python -m winprob.download $kind 2021 2022 2023 2024 2025 2026
+    done
+    python -m winprob.train --first 2021 --last 2025 --old ../../gamezoneR-data
 
-A season is named by the year it starts in. This downloads every result and all
-available play-by-play (slow the first time, then cached in `data/`), then:
-
-1. builds team ratings from final scores, each game rated only on earlier results;
-2. trains five LightGBM models on every play and averages them, with the number
-   of trees chosen by cross-validated Brier score;
-3. tests on the last season, which that training never saw;
-4. refits on all the seasons, tests again on any later games, and writes the
-   shipped model to `models/`.
-
-NCAA has little play-by-play before 2024-25, so older seasons mostly
-contribute results. Rerun during the season to refresh the team ratings.
+A season is named by the year it starts in. The downloads take a few hours the
+first time and are cached in `data/`. NCAA has little play-by-play for 2021-22
+to 2023-24, so those seasons mostly use gamezoneR-data, which leans toward
+bigger programs. The number of trees is chosen by cross-validation on seasons
+before the last; the last season is only used as the test. The shipped model is
+then refit on every season. Rerun during the season to refresh team ratings and
+player usage.
 
 ## Deploy to AWS
 
@@ -67,7 +83,7 @@ Terraform state is stored locally in `infra/`.
 ## Not done yet
 
 - Live period and clock text has not been checked against a game in progress.
-- Neutral-site games still get the home-court edge.
+- Injuries and other absences are only noticed once a lineup takes the floor.
 - Timeouts left are not a model input. Possession is worked out from play text
   and is sometimes unknown or wrong.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.
