@@ -18,6 +18,11 @@ variable "running" {
   default     = 1
 }
 
+variable "recording" {
+  description = "1 also runs the live recorder and paper trader; 0 stops it."
+  default     = 1
+}
+
 provider "aws" { region = var.region }
 
 data "aws_vpc" "default" { default = true }
@@ -111,6 +116,93 @@ resource "aws_ecs_service" "app" {
   }
 }
 
+# The recorder: plays and prices to S3. It only makes outbound connections
+# (ESPN's push feed uses port 9573), so nothing can connect to it.
+resource "aws_s3_bucket" "recordings" { bucket_prefix = "${var.name}-recordings-" }
+
+resource "aws_s3_bucket_public_access_block" "recordings" {
+  bucket                  = aws_s3_bucket.recordings.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_iam_role" "recorder" {
+  name               = "${var.name}-recorder"
+  assume_role_policy = aws_iam_role.execution.assume_role_policy
+}
+
+resource "aws_iam_role_policy" "recorder" {
+  role = aws_iam_role.recorder.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "s3:PutObject"
+      Resource = "${aws_s3_bucket.recordings.arn}/*"
+    }]
+  })
+}
+
+resource "aws_security_group" "recorder" {
+  name   = "${var.name}-recorder"
+  vpc_id = data.aws_vpc.default.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_ecs_task_definition" "recorder" {
+  family                   = "${var.name}-recorder"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 1024
+  memory                   = 2048
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.recorder.arn
+  container_definitions = jsonencode([{
+    name        = "recorder"
+    image       = "${aws_ecr_repository.app.repository_url}:latest"
+    command     = ["python", "-m", "winprob.recorder", "--out", "/tmp/live"]
+    stopTimeout = 60
+    environment = [
+      { name = "RECORDINGS_BUCKET", value = aws_s3_bucket.recordings.bucket },
+      { name = "AWS_REGION", value = var.region },
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.app.name
+        "awslogs-region"        = var.region
+        "awslogs-stream-prefix" = "recorder"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "recorder" {
+  name            = "${var.name}-recorder"
+  cluster         = aws_ecs_cluster.app.id
+  task_definition = aws_ecs_task_definition.recorder.arn
+  desired_count   = var.recording
+  launch_type     = "FARGATE"
+  # Never two at once: they would record everything twice.
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
+
+  network_configuration {
+    subnets          = data.aws_subnets.default.ids
+    security_groups  = [aws_security_group.recorder.id]
+    assign_public_ip = true
+  }
+}
+
+output "recordings" { value = aws_s3_bucket.recordings.bucket }
 output "ecr_url" { value = aws_ecr_repository.app.repository_url }
 output "region" { value = var.region }
 output "name" { value = var.name }

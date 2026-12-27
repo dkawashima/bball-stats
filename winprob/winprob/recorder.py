@@ -4,12 +4,18 @@ of this public repository), it also makes paper trades as it goes.
     python -m winprob.recorder            # until stopped; one file per day
     python -m winprob.recorder --league nba --hours 3   # record only
 
-It never places an order: it has no Kalshi login and no code to send one.
+With RECORDINGS_BUCKET set, it copies the files to that S3 bucket every 10 minutes
+and when stopped. It never places an order: it has no Kalshi login and no code to
+send one.
 """
 import argparse
 import asyncio
+import gzip
 import json
 import logging
+import os
+import shutil
+import signal
 import time
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +49,9 @@ class Recorder:
         self.errors: dict[str, int] = {}
         self.push: asyncio.Queue | None = None  # topics to follow on ESPN's push feed
         self.pushed: dict[str, asyncio.Event] = {}  # by topic
+        self.bucket = os.getenv("RECORDINGS_BUCKET")
+        self.run_name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        self.uploaded: dict[Path, int] = {}
         self.pause = 0.0  # Kalshi asked us to slow down until then
 
     # writing
@@ -219,6 +228,8 @@ class Recorder:
                 g["settled"] = True
                 self.emit("final", game=g["id"], home=g["home"]["score"],
                           away=g["away"]["score"])
+            for source in ("espn", "kalshi", "ncaa"):
+                self.seen.pop((g["id"], source), None)
             return False
         return True
 
@@ -272,6 +283,27 @@ class Recorder:
                         self.books[game] = book, time.time()
                         self.emit("book", game=game, **book)
 
+    def upload(self) -> None:
+        """A file per run and day, so a restart never overwrites an earlier one."""
+        import boto3  # only needed in the cloud
+        s3 = boto3.client("s3")
+        for path in self.out.glob("*.jsonl"):
+            size = path.stat().st_size
+            if self.uploaded.get(path) == size:
+                continue
+            packed = path.with_suffix(".jsonl.gz")
+            with path.open("rb") as a, gzip.open(packed, "wb") as b:
+                shutil.copyfileobj(a, b)
+            s3.upload_file(str(packed), self.bucket, f"{self.run_name}/{packed.name}")
+            packed.unlink()
+            self.uploaded[path] = size
+            if time.time() - path.stat().st_mtime > 6 * 3600:
+                path.unlink()  # an earlier day, safely stored
+
+    async def save(self) -> None:
+        if self.bucket:
+            await asyncio.to_thread(self.upload)
+
     async def status(self) -> None:
         live = [g for g in self.games.values() if g["state"] == "in"]
         log.info("%d live, %d with Kalshi prices, errors %s", len(live),
@@ -284,17 +316,21 @@ class Recorder:
                              *([self.load_ncaa()] if self.league == feeds.MEN else []),
                              return_exceptions=True)
         loops = [(5, self.scoreboard), (1, self.prices), (60, self.status),
-                 (600, self.load_kalshi)]
+                 (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
             loops.append((900, self.load_ncaa))
+        stop = asyncio.Event()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
         work = asyncio.gather(self.follow(), *(self.every(s, call) for s, call in loops))
         try:
-            await asyncio.wait_for(work, hours and hours * 3600)
+            await asyncio.wait_for(stop.wait(), hours and hours * 3600)
         except asyncio.TimeoutError:
             pass
         finally:
-            for task in self.tasks.values():
+            for task in (work, *self.tasks.values()):
                 task.cancel()
+            await asyncio.gather(work, *self.tasks.values(), return_exceptions=True)
+            await self.save()
 
 
 async def start(a) -> None:

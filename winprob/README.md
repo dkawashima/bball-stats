@@ -93,6 +93,11 @@ No input may use anything that happened later. Two tests hold that:
 
     ./deploy.sh "$(curl -s https://checkip.amazonaws.com)/32"
 
+This runs two things: the API, and the recorder, which saves its files to a
+private S3 bucket. Outbound traffic is open, which ESPN's push feed needs (port
+9573). `deploy.sh` ends with the command that shows whether it connected. Add
+`-var recording=0` to stop only the recorder.
+
 Only that IP can reach the API (plain HTTP). The task's IP changes when it is
 redeployed. It costs money while it runs; stop the task with
 `terraform -chdir=infra apply -var running=0 -var allowed_cidr=<ip>/32`, or

@@ -17,6 +17,7 @@ docker push "$url:latest"
 tf apply
 name=$(tf output -raw name)
 aws ecs update-service --region "$region" --cluster "$name" --service "$name" --force-new-deployment >/dev/null
+aws ecs update-service --region "$region" --cluster "$name" --service "$name-recorder" --force-new-deployment >/dev/null
 
 echo "Waiting for the task to start..."
 aws ecs wait services-stable --region "$region" --cluster "$name" --services "$name"
@@ -26,3 +27,5 @@ eni=$(aws ecs describe-tasks --region "$region" --cluster "$name" --tasks "$task
 ip=$(aws ec2 describe-network-interfaces --region "$region" --network-interface-ids "$eni" \
   --query 'NetworkInterfaces[0].Association.PublicIp' --output text)
 echo "http://$ip:8000/games"
+echo "recordings: s3://$(tf output -raw recordings)"
+echo "is ESPN's push feed connected? aws logs tail /ecs/$name --region $region --since 10m | grep -i push"
