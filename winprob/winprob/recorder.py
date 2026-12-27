@@ -102,12 +102,13 @@ class Recorder:
     async def get(self, url: str, params=None) -> dict | None:
         host = url.split("/")[2]
         kalshi = url.startswith(feeds.KALSHI)
-        if kalshi and time.time() < self.pause:
-            return None
+        prices = url.endswith("/orderbooks")
+        if kalshi and not prices and time.time() < self.pause:
+            return None  # when Kalshi limits us, prices go first
         try:
             r = await self.client.get(url, params=params)
             if r.status_code == 429 and kalshi:
-                self.pause = time.time() + 1
+                self.pause = time.time() + 3
             r.raise_for_status()
             return r.json()
         except (httpx.HTTPError, ValueError) as e:
@@ -237,7 +238,7 @@ class Recorder:
                  g["home"]["names"][0], g["tickers"])
         if g["line"] is None and g["state"] != "pre":
             self.tasks[g["id"] + "line"] = asyncio.create_task(self.every(9, self.late_line, g))
-        for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 1, self.kalshi),
+        for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 3, self.kalshi),
                                     ("ncaa", 3, self.ncaa_plays)):
             self.tasks[g["id"] + name] = asyncio.create_task(self.every(seconds, call, g))
 
