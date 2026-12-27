@@ -102,8 +102,43 @@ def download(seasons: list[int], cache: Path, until: date,
     return found
 
 
+
+def load_extra(cache: Path, name: str) -> dict:
+    """{game id: value} from cache/<name>.jsonl: "cities" or "boxes"."""
+    path = cache / f"{name}.jsonl"
+    if not path.exists():
+        return {}
+    with path.open() as lines:
+        return dict(json.loads(line) for line in lines)
+
+
+def download_extra(name: str, seasons: list[int], cache: Path, until: date) -> None:
+    """Append [game id, value] for every finished game not yet listed."""
+    get = {"cities": ncaa.fetch_city, "boxes": ncaa.fetch_box}[name]
+    known = set(load_extra(cache, name))
+    with httpx.Client(timeout=30) as client, ThreadPoolExecutor(WORKERS) as pool:
+        def fetch(g):
+            try:
+                return [g.id, retry(lambda: get(client, g.id))]
+            except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
+                print("no", name, "for", g.id, str(e)[:80], flush=True)
+        for season in seasons:
+            for day in season_dates(season, until):
+                games = [g for g in day_games(client, day, cache) if g.id not in known]
+                rows = [r for r in pool.map(fetch, games) if r]
+                known.update(r[0] for r in rows)
+                with (cache / f"{name}.jsonl").open("a") as out:
+                    out.writelines(json.dumps(r) + "\n" for r in rows)
+            print(name, season, "done", flush=True)
+
+
 if __name__ == "__main__":
-    # python -m winprob.download 2025 2024 ...   (in the order given)
+    # python -m winprob.download plays|cities|boxes 2025 2024 ...  (in that order)
     import sys
-    download([int(s) for s in sys.argv[1:]], Path("data"),
-             ncaa.game_day() - timedelta(days=1))
+    kind, *seasons = sys.argv[1:]
+    todo = ([int(s) for s in seasons], Path("data"),
+            ncaa.game_day() - timedelta(days=1))
+    if kind == "plays":
+        download(*todo)
+    else:
+        download_extra(kind, *todo)

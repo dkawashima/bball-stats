@@ -16,6 +16,10 @@ QUERIES = {
         "4bcb5e6432fa9da365c0c19af01b1f9015cc7eb5c21e7af2dba308784a166df7",
     "NCAA_GetGamecenterPbpBasketballById_web":
         "6b1232714a3598954c5bacabc0f81570e16d6ee017c9a6b93b601a3d40dafb98",
+    "NCAA_GetGamecenterBoxscoreBasketballById_web":
+        "4a7fa26398db33de3ff51402a90eb5f25acef001cca28d239fe5361315d1419a",
+    "GetGamecenterGameById_web":
+        "2c2e7edcfaa2d5b13f0f52b5bb0cd33e4d5c851f43f16042a521c09ce49f04b6",
 }
 OVERTIME = 5 * 60
 
@@ -129,3 +133,43 @@ def fetch_scoreboard(client: httpx.Client, day: date | None = None) -> list[Game
 def fetch_pbp(client: httpx.Client, game_id: str) -> dict:
     return query(client, "NCAA_GetGamecenterPbpBasketballById_web",
                  {"contestId": game_id, "staticTestEnv": None})
+
+
+def fetch_city(client: httpx.Client, game_id: str) -> str:
+    """Where the game is played, as "City, ST", or "" if not listed."""
+    data = query(client, "GetGamecenterGameById_web",
+                 {"id": game_id, "week": None, "staticTestEnv": None})
+    contests = data["data"]["contests"]
+    place = (contests[0].get("location") if contests else None) or {}
+    city = (place.get("city") or "").strip()
+    return f"{city}, {place.get('stateUsps') or ''}" if city else ""
+
+
+BOX_FIELDS = ["points", "fieldGoalsAttempted", "fieldGoalsMade",
+              "freeThrowsAttempted", "freeThrowsMade", "offensiveRebounds",
+              "totalRebounds", "assists", "steals", "blockedShots", "turnovers",
+              "personalFouls"]
+
+
+def fetch_box(client: httpx.Client, game_id: str) -> dict:
+    """{"home": [[name, starter, minutes, *BOX_FIELDS], ...], "away": [...]}"""
+    data = query(client, "NCAA_GetGamecenterBoxscoreBasketballById_web",
+                 {"contestId": game_id, "staticTestEnv": None})
+    box = data["data"]["boxscore"] or {}
+    home_ids = {str(t["teamId"]) for t in box.get("teams") or [] if t["isHome"]}
+
+    def number(value) -> float:
+        try:
+            return float(value or 0)
+        except ValueError:
+            return 0.0
+
+    out = {"home": [], "away": []}
+    for team in box.get("teamBoxscore") or []:
+        side = "home" if str(team["teamId"]) in home_ids else "away"
+        for p in team.get("playerStats") or []:
+            out[side].append([
+                f"{p.get('firstName') or ''} {p.get('lastName') or ''}".strip(),
+                bool(p.get("starter")), number(p.get("minutesPlayed")),
+                *(number(p.get(f)) for f in BOX_FIELDS)])
+    return out
