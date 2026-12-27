@@ -484,3 +484,21 @@ def test_recording_only_keeps_changes_and_replays(tmp_path):
     path, = tmp_path.iterdir()
     events = [json.loads(x) for x in path.read_text().splitlines()]
     assert [(e["keep"], e["rows"]) for e in events] == [(0, [a, b]), (1, [c])]
+
+
+def test_betting_line_ignores_lines_set_during_the_game():
+    book = lambda name, spread, close=None: {
+        "provider": {"name": name}, "spread": spread,
+        "homeTeamOdds": {"close": {"pointSpread": {"american": close}} if close else None}}
+    live = book("ESPN Bet - Live Odds", 13.5)
+    assert feeds.betting_line([book("A", -6.5), book("B", -7.5), live]) == 7
+    assert feeds.betting_line([live]) is None and feeds.betting_line(None) is None
+    assert feeds.betting_line([book("A", 2.0, "+3.5")], closing=True) == -3.5
+    assert feeds.betting_line([book("A", 2.0)], closing=True) is None
+
+
+def test_closing_line_is_the_pregame_view():
+    t = service.Tracker(Bundle(Model([], 1.0), Strength(), Matchup()))
+    g, = ncaa.parse_scoreboard(scoreboard(state="P", period="", clock=""))
+    t.lines[frozenset((g.home, g.away))] = g.away, 4.5
+    assert t.pregame_view(g).expected == -4.5

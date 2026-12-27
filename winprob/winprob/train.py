@@ -168,9 +168,13 @@ def main() -> None:
         rows, results, division_one & (season > a.first) & (season < a.last))
     print("pregame weights:", dict(zip(["rating", "home"] + EXTRAS, matchup.weights)))
     external = Ratings(a.out / "ratings")
-    for view, r, row in zip(views, results, rows):
+    lined = np.array([f.line is not None for f in facts])
+    print(f"closing lines for {lined[division_one].mean():.0%} of Division I games")
+    for view, r, row, f in zip(views, results, rows, facts):
         matchup.adjust(view, row[2:])
         view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
+        if f.line is not None:
+            view.expected = f.line
 
     games, players = dataset.load_games(results, ids, a.cache, a.old)
     have = {g.result for g in games}

@@ -27,6 +27,7 @@ class Facts:
     luck: float = 0.0  # points of home margin that came from lucky shooting
     city: str = ""  # "City, ST"
     conference: bool = False
+    line: float | None = None  # points the home team was favored by at tip-off
 
 
 def shooting_luck(home: dict, away: dict) -> float:

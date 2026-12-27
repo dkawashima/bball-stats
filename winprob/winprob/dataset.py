@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import download, espn, gamezone, matchup
+from . import download, espn, gamezone, lines, matchup
 from .features import decided, game_states
 from .lineups import Lineups, Team, box_rows
 from .matchup import Facts, Matchup
@@ -104,7 +104,7 @@ def load_facts(folder: Path, results: list[Result],
     """What ESPN's files say about each result, and an empty Matchup that knows
     every team's home city and conference. Fills in luck and neutral courts."""
     facts = [Facts(city=c) for c in cities]
-    conference, names = {}, {}
+    conference, names, closing = {}, {}, lines.load(folder)
     for season in sorted({r.season for r in results}):
         listed, box = espn.schedule(folder, season), espn.boxes(folder, season)
         details, shots = espn.details(folder, season), espn.threes(folder, season)
@@ -120,6 +120,8 @@ def load_facts(folder: Path, results: list[Result],
             city, f.conference, *leagues = details[g.id]
             f.city = city or f.city
             r.neutral = g.neutral
+            line = closing.get(g.id)
+            f.line = -line if swapped and line is not None else line
             if swapped:
                 f.home, f.away, luck, leagues = f.away, f.home, -luck, leagues[::-1]
             r.luck = luck if b["home"] and b["away"] else 0.0

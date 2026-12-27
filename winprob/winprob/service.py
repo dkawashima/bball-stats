@@ -11,7 +11,7 @@ from dataclasses import asdict
 import httpx
 from fastapi import FastAPI, HTTPException
 
-from . import ncaa
+from . import feeds, ncaa
 from .features import AT, decided, game_states
 from .lineups import Lineups
 from .model import Bundle
@@ -37,6 +37,8 @@ class Tracker:
         self.cities: dict[str, str] = {}
         self.boxes: dict[str, dict] = {}
         self.lineup_known: set[str] = set()
+        # Closing lines by both teams' names: (home team, points it is favored by)
+        self.lines: dict[frozenset, tuple[str, float]] = {}
         self.last_success: float | None = None
 
     def pregame_view(self, g: ncaa.Game) -> Pregame:
@@ -48,6 +50,9 @@ class Tracker:
                                 *self.starters(g).values()))
         view.expected = self.ratings.expected_margin(
             g.home, g.away, day, view.expected)
+        listed, line = self.lines.get(frozenset((g.home, g.away)), (None, None))
+        if listed:
+            view.expected = line if listed == g.home else -line
         return view
 
     def starters(self, g: ncaa.Game) -> dict[str, list]:
@@ -126,6 +131,17 @@ class Tracker:
             current[g.id] = row
         self.games = current
 
+    def read_lines(self, client: httpx.Client) -> None:
+        """Lines for games that haven't started; the last one seen is kept."""
+        r = client.get(f"{feeds.ESPN}{feeds.MEN}/scoreboard",
+                       params={"groups": 50, "limit": 300})
+        r.raise_for_status()
+        names = self.bundle.matchup.espn
+        for e in feeds.espn_games(r.json()):
+            home, away = (names.get(e[s]["id"]) for s in ("home", "away"))
+            if home and away and e["line"] is not None:
+                self.lines[frozenset((home, away))] = home, e["line"]
+
     def needs_plays(self, g: ncaa.Game) -> bool:
         """Live games every poll, finished games until their plays are in."""
         done = self.games.get(g.id, {}).get("plays_final", False)
@@ -133,6 +149,10 @@ class Tracker:
 
     def poll(self, client: httpx.Client, pool: ThreadPoolExecutor) -> None:
         games = ncaa.fetch_scoreboard(client)
+        try:
+            self.read_lines(client)
+        except Exception:
+            log.exception("no betting lines")
 
         def attempt(what, call, g):
             try:

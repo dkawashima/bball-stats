@@ -6,6 +6,7 @@ back in the shape features.game_states() takes:
 """
 import re
 from datetime import datetime
+from statistics import median
 
 from .espn_text import SKIP, wording
 from .lineups import key
@@ -25,6 +26,28 @@ def seconds(stamp: str | None) -> float | None:
 
 # ESPN
 
+CORE = "https://sports.core.api.espn.com/v2/sports/basketball/leagues/"
+
+
+def betting_line(odds: list, closing: bool = False) -> float | None:
+    """Points the home team is favored by: the median of the sportsbooks. Lines
+    set during the game are left out, because they already know the score. With
+    `closing`, only lines marked as closing count, for a game under way."""
+    found = []
+    for o in odds or []:
+        if not o or "live" in ((o.get("provider") or {}).get("name") or "").lower():
+            continue
+        line = o.get("spread")
+        if closing or line is None:
+            close = (o.get("homeTeamOdds") or {}).get("close") or {}
+            line = (close.get("pointSpread") or {}).get("american")
+        try:
+            found.append(0.0 if str(line).upper() in ("EVEN", "PK") else -float(line))
+        except (TypeError, ValueError):
+            pass
+    return median(found) if found else None
+
+
 def espn_games(data: dict) -> list[dict]:
     games = []
     for e in data.get("events", []):
@@ -35,6 +58,8 @@ def espn_games(data: dict) -> list[dict]:
         game = {"id": e["id"], "start": seconds(e["date"]),
                 "state": e["status"]["type"]["state"],
                 "neutral": bool(c.get("neutralSite")),
+                "line": None if e["status"]["type"]["state"] != "pre"
+                else betting_line(c.get("odds")),
                 "city": f"{city}, {state}" if city and state else ""}
         for side, t in teams.items():
             names = t["team"]

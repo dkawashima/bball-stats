@@ -174,10 +174,26 @@ class Recorder:
                 self.begin(g)
             else:
                 known.update(state=g["state"], home=g["home"], away=g["away"])
+                # The last line before tip-off is the closing line, so stop there.
+                if g["state"] == "pre" and g["line"] not in (None, known["line"]):
+                    self.set_line(known, g["line"])
                 if known["tickers"] is None:
                     self.link(known)
                 if g["state"] == "post" and not known.get("done"):
                     known["done"] = time.time()
+
+    def set_line(self, g: dict, line: float) -> None:
+        g["line"] = line
+        self.emit("line", game=g["id"], line=line)
+
+    async def late_line(self, g: dict) -> bool:
+        """The closing line, when we only started during the game."""
+        d = await self.get(f"{feeds.CORE}{self.league}/events/{g['id']}/competitions/"
+                           f"{g['id']}/odds")
+        line = feeds.betting_line((d or {}).get("items"), closing=True)
+        if line is not None:
+            self.set_line(g, line)
+        return False
 
     def link(self, g: dict) -> None:
         g["tickers"] = feeds.pair(g, self.markets)
@@ -203,6 +219,8 @@ class Recorder:
         self.link(g)
         log.info("watching %s at %s, Kalshi %s", g["away"]["names"][0],
                  g["home"]["names"][0], g["tickers"])
+        if g["line"] is None and g["state"] != "pre":
+            self.tasks[g["id"] + "line"] = asyncio.create_task(self.every(9, self.late_line, g))
         for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 1, self.kalshi),
                                     ("ncaa", 3, self.ncaa_plays)):
             self.tasks[g["id"] + name] = asyncio.create_task(self.every(seconds, call, g))

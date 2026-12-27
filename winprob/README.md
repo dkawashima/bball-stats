@@ -49,7 +49,8 @@ model uses its own ratings from past results.
 
 1. **Before the game**, a ridge regression on final scores rates every team,
    using only earlier days. The rating gap plus home court (none on neutral
-   courts) is the expected margin.
+   courts) is the expected margin. Where there is a closing betting line, the
+   line is used instead.
 2. **At every play**, a random-walk formula turns margin, time left and expected
    margin into a starting probability.
 3. **Five LightGBM models** correct that starting point and are averaged. Every
@@ -74,6 +75,7 @@ simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
     for kind in plays cities boxes; do
       python -m winprob.download $kind 2021 2022 2023 2024 2025 2026
     done
+    python -m winprob.lines --espn ../../espn --last 2026     # closing betting lines
     python -m winprob.train --first 2015 --last 2025 --old ../../gamezoneR-data \
       --espn ../../espn
 
