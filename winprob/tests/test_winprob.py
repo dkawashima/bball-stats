@@ -1,6 +1,7 @@
 """Fixtures are made up, shaped like NCAA.com responses."""
 import base64
 import json
+import time
 import zlib
 from datetime import date
 
@@ -502,3 +503,25 @@ def test_closing_line_is_the_pregame_view():
     g, = ncaa.parse_scoreboard(scoreboard(state="P", period="", clock=""))
     t.lines[frozenset((g.home, g.away))] = g.away, 4.5
     assert t.pregame_view(g).expected == -4.5
+
+
+def test_market_line():
+    assert feeds.market_line(0.51, 0.51) == 0
+    line = feeds.market_line(0.81, 0.21)
+    assert 8.5 < line < 9.5 and feeds.market_line(0.21, 0.81) == -line
+    assert feeds.market_line(0.80, 0.40) is None  # nobody is really quoting
+    assert feeds.market_line(0.99, 0.02) is None
+
+
+def test_recorder_keeps_the_price_from_before_the_first_play(tmp_path):
+    r = recorder.Recorder(None, tmp_path)
+    game = {"id": "1", "state": "pre", "line": 3.0, "tipped": False}
+    r.games["1"] = game
+    game["market"] = 6.5, time.time()
+    r.plays("1", "espn", [[1, "20:00", 0, 0, True, "Starting lineup - A. B"]], [0])
+    assert game["line"] == 3.0
+    r.plays("1", "espn", [[1, "20:00", 0, 0, True, "Jump Ball won by A"]], [0])
+    assert game["line"] == 6.5
+    game["market"] = 12.0, time.time()
+    r.plays("1", "espn", [[1, "19:40", 2, 0, True, "A makes layup"]], [0])
+    assert game["line"] == 6.5

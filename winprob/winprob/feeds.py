@@ -6,6 +6,7 @@ back in the shape features.game_states() takes:
 """
 import re
 from datetime import datetime
+from math import log
 from statistics import median
 
 from .espn_text import SKIP, wording
@@ -178,6 +179,44 @@ def pair(game: dict, markets: list[dict]) -> dict | None:
     if not found or (len(found) > 1 and found[0][0] == found[1][0]):
         return None  # unknown or ambiguous: don't trade it
     return {"home": found[0][1], "away": found[0][2]}
+
+
+LOG_ODDS_PER_POINT = 0.154  # how Kalshi prices compared with closing point spreads
+
+
+def market_line(buy_home: float, buy_away: float) -> float | None:
+    """Points the home team is favored by, from the prices to buy each side on
+    Kalshi before tip-off. None if the prices are too far apart or too close to
+    certain to say anything useful."""
+    middle = (buy_home + 1 - buy_away) / 2
+    if not -1e-9 <= buy_home + buy_away - 1 <= 0.0601 or not 0.02 < middle < 0.98:
+        return None
+    return round(log(middle / (1 - middle)) / LOG_ODDS_PER_POINT, 1)
+
+
+def open_markets(client, league: str) -> list[dict]:
+    markets, cursor = [], ""
+    for _ in range(10):
+        r = client.get(KALSHI + "/markets", params={
+            "series_ticker": SERIES[league][0], "status": "open", "limit": 1000,
+            **({"cursor": cursor} if cursor else {})})
+        r.raise_for_status()
+        markets += r.json()["markets"]
+        cursor = r.json().get("cursor")
+        if not cursor:
+            break
+    return markets
+
+
+def listed_line(game: dict, markets: list[dict]) -> float | None:
+    """market_line() from the prices in the list of open markets."""
+    tickers = pair(game, markets)
+    if not tickers:
+        return None
+    buy = {m["ticker"]: float(m.get("yes_ask_dollars") or 0) for m in markets}
+    if not all(buy[t] for t in tickers.values()):
+        return None
+    return market_line(buy[tickers["home"]], buy[tickers["away"]])
 
 
 def asks(book: dict) -> list[list[float]]:

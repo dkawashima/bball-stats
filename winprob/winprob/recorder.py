@@ -72,8 +72,21 @@ class Recorder:
                              o.rule, self.games[o.game][o.side]["names"][0], o.side,
                              o.contracts, o.limit, o.model, o.clock, o.margin)
 
+    def tip_off(self, g: dict) -> None:
+        """Kalshi's last price before the first play is the best pregame view we
+        have; the betting line stays where there is no usable price."""
+        if g.get("tipped"):
+            return
+        g["tipped"] = True
+        line, when = g.get("market") or (None, 0)
+        if line is not None and time.time() - when < 120:
+            self.set_line(g, line)
+
     def plays(self, game: str, source: str, rows: list, stamps: list) -> None:
         """Write only what changed since the last look."""
+        g = self.games.get(game)
+        if g and any(not str(r[5]).lower().startswith("starting lineup") for r in rows):
+            self.tip_off(g)
         old = self.seen.get((game, source), [])
         keep = 0
         while keep < min(len(old), len(rows)) and old[keep] == rows[keep]:
@@ -174,8 +187,10 @@ class Recorder:
                 self.begin(g)
             else:
                 known.update(state=g["state"], home=g["home"], away=g["away"])
+                if g["state"] != "pre":
+                    self.tip_off(known)
                 # The last line before tip-off is the closing line, so stop there.
-                if g["state"] == "pre" and g["line"] not in (None, known["line"]):
+                if not known.get("tipped") and g["line"] not in (None, known["line"]):
                     self.set_line(known, g["line"])
                 if known["tickers"] is None:
                     self.link(known)
@@ -210,6 +225,7 @@ class Recorder:
         g["ncaa"] = next((n.id for n in self.ncaa if {n.home, n.away} == mine), None)
         g["ncaa_swapped"] = any(n.id == g["ncaa"] and n.home != g["names"][0]
                                 for n in self.ncaa)
+        g["tipped"] = g["state"] != "pre"  # too late to see the price at tip-off
         self.games[g["id"]] = g
         g["topic"] = fastcast.topic(self.league, g["id"])
         self.pushed[g["topic"]] = asyncio.Event()
@@ -295,6 +311,9 @@ class Recorder:
                     found.setdefault(game, {})[side] = feeds.asks(b)[:10]
             for game, book in found.items():
                 if len(book) == 2:
+                    if not self.games[game].get("tipped") and book["home"] and book["away"]:
+                        self.games[game]["market"] = feeds.market_line(
+                            book["home"][0][0], book["away"][0][0]), time.time()
                     old, when = self.books.get(game, (None, 0))
                     # Repeat an unchanged book now and then, to show it's current.
                     if book != old or time.time() - when > 3:

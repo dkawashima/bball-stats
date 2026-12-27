@@ -39,6 +39,7 @@ class Tracker:
         self.lineup_known: set[str] = set()
         # Closing lines by both teams' names: (home team, points it is favored by)
         self.lines: dict[frozenset, tuple[str, float]] = {}
+        self.markets: tuple[float, list] = 0, []  # when read, open Kalshi markets
         self.last_success: float | None = None
 
     def pregame_view(self, g: ncaa.Game) -> Pregame:
@@ -131,16 +132,30 @@ class Tracker:
             current[g.id] = row
         self.games = current
 
-    def read_lines(self, client: httpx.Client) -> None:
-        """Lines for games that haven't started; the last one seen is kept."""
+    def read_lines(self, client: httpx.Client, started: set[frozenset] = frozenset()) -> None:
+        """The pregame view for games that haven't started; the last one seen is
+        kept. Close to tip-off that is Kalshi's price, before that or without a
+        usable price the betting line."""
         r = client.get(f"{feeds.ESPN}{feeds.MEN}/scoreboard",
                        params={"groups": 50, "limit": 300})
         r.raise_for_status()
         names = self.bundle.matchup.espn
-        for e in feeds.espn_games(r.json()):
+        waiting = [e for e in feeds.espn_games(r.json()) if e["state"] == "pre"]
+        near = [e for e in waiting if e["start"] - time.time() < 1200]
+        if near and time.time() - self.markets[0] > 20:
+            try:
+                self.markets = time.time(), feeds.open_markets(client, feeds.MEN)
+            except (httpx.HTTPError, KeyError, ValueError):
+                log.warning("no Kalshi prices")
+        fresh = time.time() - self.markets[0] < 60
+        for e in waiting:
             home, away = (names.get(e[s]["id"]) for s in ("home", "away"))
-            if home and away and e["line"] is not None:
-                self.lines[frozenset((home, away))] = home, e["line"]
+            if not home or not away or frozenset((home, away)) in started:
+                continue
+            line = feeds.listed_line(e, self.markets[1]) if e in near and fresh else None
+            line = e["line"] if line is None else line
+            if line is not None:
+                self.lines[frozenset((home, away))] = home, line
 
     def needs_plays(self, g: ncaa.Game) -> bool:
         """Live games every poll, finished games until their plays are in."""
@@ -150,7 +165,8 @@ class Tracker:
     def poll(self, client: httpx.Client, pool: ThreadPoolExecutor) -> None:
         games = ncaa.fetch_scoreboard(client)
         try:
-            self.read_lines(client)
+            self.read_lines(client, {frozenset((g.home, g.away)) for g in games
+                                     if g.state != "pre"})
         except Exception:
             log.exception("no betting lines")
 
