@@ -6,7 +6,8 @@ probability for each men's Division I game.
 | File | What it does |
 |---|---|
 | `winprob/ncaa.py` | NCAA.com data feed (undocumented; fix here if it breaks) |
-| `winprob/model.py` | Score, clock and home court to probability |
+| `winprob/model.py` | Score, clock and expected margin to probability |
+| `winprob/ratings.py` | Team ratings from CSV files |
 | `winprob/train.py` | Backfills past games and fits a logistic regression |
 | `winprob/service.py` | Poller and API: `/games`, `/games/{id}`, `/health` |
 | `infra/`, `deploy.sh` | AWS: ECR and one Fargate task |
@@ -17,6 +18,21 @@ probability for each men's Division I game.
     pip install -r requirements-dev.txt
     python -m pytest
     uvicorn winprob.service:app          # http://localhost:8000/games
+
+## Pregame strength
+
+**Evan Miya win probabilities** (preferred): save them as
+`models/ratings/pregame-<anything>.csv` with columns
+`date,home,away,home_win_prob`. The home team's probability at tip-off then
+matches that number under the built-in formula; a trained model may differ a
+little. Training needs them for past games, and live use needs today's.
+
+**Ratings**, for games without a probability:
+Put KenPom or Evan Miya CSV exports in `models/ratings/`, one snapshot per date,
+for example `kenpom-2026-01-05.csv`. Training uses the latest snapshot dated
+before each game, so weekly snapshots through the season work well. The files
+are git-ignored but are copied into the Docker image. For live games, add a
+fresh snapshot and redeploy. Without ratings, only home court is used.
 
 ## Train
 
@@ -37,8 +53,6 @@ Terraform state is stored locally in `infra/`.
 
 ## Not done yet
 
-- **Team strength is ignored.** Every game starts at the same home-team
-  probability. Ratings built from past results would fix this.
 - Live period and clock text has not been checked against a game in progress.
 - Neutral-site games still get the home-court edge.
 - Possession, fouls and timeouts are not model inputs.

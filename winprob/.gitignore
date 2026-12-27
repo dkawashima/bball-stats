@@ -1,4 +1,6 @@
 data/
+# licensed data: do not commit
+models/ratings/
 .venv/
 __pycache__/
 .pytest_cache/

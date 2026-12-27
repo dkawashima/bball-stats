@@ -11,14 +11,16 @@ from fastapi import FastAPI, HTTPException
 
 from . import ncaa
 from .model import Model
+from .ratings import Ratings
 
 log = logging.getLogger("winprob")
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "20"))
 
 
 class Tracker:
-    def __init__(self, model: Model):
+    def __init__(self, model: Model, ratings: Ratings | None = None):
         self.model = model
+        self.ratings = ratings or Ratings()
         self.games: dict[str, dict] = {}
         self.last_success: float | None = None
 
@@ -26,7 +28,8 @@ class Tracker:
         current = {}
         for g in games:
             history = self.games.get(g.id, {}).get("history", [])
-            row = asdict(g) | {"history": history, "home_win_prob": None}
+            expected = self.ratings.expected_margin(g.home, g.away, ncaa.game_day())
+            row = asdict(g) | {"expected_margin": round(expected, 1), "history": history, "home_win_prob": None}
             # A "post" game with a level score was postponed or canceled.
             postponed = g.state == "post" and g.home_score == g.away_score
             if g.seconds_left is None:
@@ -34,7 +37,8 @@ class Tracker:
             elif not postponed:
                 p = round(self.model.predict(g.home_score - g.away_score,
                                              g.seconds_left,
-                                             final=g.state == "post"), 4)
+                                             final=g.state == "post",
+                                             expected=expected), 4)
                 row["home_win_prob"] = p
                 point = [g.period, g.clock, g.home_score, g.away_score, p]
                 if g.state == "in" and (not history or history[-1] != point):
@@ -53,7 +57,8 @@ class Tracker:
                 await asyncio.sleep(POLL_SECONDS)
 
 
-tracker = Tracker(Model.load(os.getenv("MODEL_PATH", "models/model.json")))
+tracker = Tracker(Model.load(os.getenv("MODEL_PATH", "models/model.json")),
+                  Ratings(os.getenv("RATINGS_DIR", "models/ratings")))
 
 
 @asynccontextmanager

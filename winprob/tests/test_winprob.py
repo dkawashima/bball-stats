@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from winprob import ncaa, service, train
 from winprob.model import Model, features
+from winprob.ratings import Ratings
 
 
 def scoreboard(state="I", period="2nd", clock="5:00", home=60, away=55):
@@ -86,3 +87,31 @@ def test_api(monkeypatch):
         assert 0.5 < client.get("/games").json()[0]["home_win_prob"] < 1
         assert client.get("/games/1").json()["history"]
         assert client.get("/games/nope").status_code == 404
+
+
+def test_ratings_use_only_earlier_snapshots(tmp_path):
+    (tmp_path / "kp-2026-01-01.csv").write_text(
+        "TeamName,AdjEM\nHome St.,20\nSt. John's,0\n")
+    (tmp_path / "kp-2026-01-08.csv").write_text(
+        "TeamName,AdjEM\nHome St.,30\nSt. John's,0\n")
+    r = Ratings(tmp_path)
+    assert r.get("Home St.", date(2026, 1, 1)) is None
+    assert r.get("Home State", date(2026, 1, 8)) == 20
+    assert r.get("Home St.", date(2026, 1, 9)) == 30
+    assert r.expected_margin("Home St.", "St. John's", date(2026, 1, 9)) == 24
+    assert r.expected_margin("Nobody", "St. John's", date(2026, 1, 9)) == 3
+
+
+def test_stronger_team_starts_higher():
+    m = Model()
+    assert m.predict(0, 2400, expected=10) > m.predict(0, 2400) > 0.5
+
+
+def test_pregame_probability_sets_the_starting_point(tmp_path):
+    (tmp_path / "pregame-miya.csv").write_text(
+        "date,home,away,home_win_prob\n2026-01-09,Home St.,Away,80%\n")
+    r = Ratings(tmp_path)
+    day = date(2026, 1, 9)
+    expected = r.expected_margin("Home St.", "Away", day)
+    assert abs(Model().predict(0, 2400, expected=expected) - 0.8) < 1e-9
+    assert r.expected_margin("Away", "Home St.", day) == -expected
