@@ -1,4 +1,5 @@
 """Fixtures are made up, shaped like NCAA.com responses."""
+import json
 from datetime import date
 
 import numpy as np
@@ -8,6 +9,7 @@ from winprob import dataset, espn, explain, features, ncaa, service, train
 from winprob.dataset import Result
 from winprob.gamezone import OldGame
 from winprob.lineups import Floor, Lineups, Team
+from winprob.matchup import EXTRAS, Facts, Matchup, walk
 from winprob.model import Bundle, Model
 from winprob.ratings import Ratings
 from winprob.strength import Pregame, Strength, rate
@@ -218,15 +220,15 @@ def test_training_and_saved_model(tmp_path):
         y.append(float(rng.random() < p(margin, left)))
     n = len(y)
     t = dataset.Table(np.array(x), np.array(y), np.arange(n), np.zeros(n), np.ones(n))
-    model = train.train(t, 20, 2, train.PARAMS | {"min_data_in_leaf": 50})
+    model = train.train(t, 20, 2, train.PARAMS | {"min_data_in_leaf": 50}, 0.9)
     assert train.brier(model.predict(t.x), t.y) < 0.2
     team = Team()
     team.add([["A B", True, 200, 50, 8, 10]])
-    Bundle(model, Strength(), {"Home U": "Town, ST"}, {"Home U": team}).save(tmp_path)
+    Bundle(model, Strength(), Matchup({"Home U": "Town, ST"}), {"Home U": team}).save(tmp_path)
     loaded = Bundle.load(tmp_path)
     assert np.allclose(loaded.model.predict(t.x), model.predict(t.x))
     assert loaded.teams["Home U"].share("ab") == 5.0
-    assert loaded.cities == {"Home U": "Town, ST"}
+    assert loaded.matchup.cities == {"Home U": "Town, ST"}
 
 
 def test_tracker_scores_every_play():
@@ -247,7 +249,7 @@ def test_tracker_scores_every_play():
 
 
 def test_neutral_court_removes_home_edge():
-    t = service.Tracker(Bundle(cities={"Home U": "Town, ST"}))
+    t = service.Tracker(Bundle(matchup=Matchup({"Home U": "Town, ST"})))
     g = ncaa.parse_scoreboard(scoreboard())[0]
     at_home = t.pregame_view(g).expected
     t.cities["1"] = "Las Vegas, NV"
@@ -364,3 +366,21 @@ def test_shapley_values_add_up():
     assert abs(sum(out[k] for k in small) - gap) < 1e-9
     grouped = [n for g in full.values() for n in g] + ["versus_expected", "prior_z"]
     assert sorted(grouped) == sorted(features.NAMES)
+
+
+def test_pregame_adjustments_use_only_earlier_games():
+    box = lambda names: [[n, i < 5, 30.0, 10.0, 0, 0] for i, n in enumerate(names)]
+    a, b = "ABCDEF", "UVWXYZ"
+    results = [Result(2025, date(2025, 11, d), "A", "B", 80, 60, False) for d in range(3, 9)]
+    facts = [Facts(box(a), box(b)) for _ in results]
+    facts[-1] = Facts(box("FBCDEA"), box(b))  # A comes off the bench tonight
+    views, _ = rate(results)
+    m = Matchup()
+    rows = walk(results, facts, views, m)
+    out = 2 + EXTRAS.index("starters_out")
+    assert rows[-2][out] == 0 and rows[-1][out] > 0.5
+    assert rows[1][2 + EXTRAS.index("home_record")] > 0
+    assert rows[0][2 + EXTRAS.index("home_record")] == 0
+    again = Matchup.from_dict(json.loads(json.dumps(m.to_dict())))
+    args = ("A", "B", date(2025, 11, 12), False, "", list("FBCDE"), list(b[:5]))
+    assert np.allclose(again.extras(*args), m.extras(*args), atol=0.05)

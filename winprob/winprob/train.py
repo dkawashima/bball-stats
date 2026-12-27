@@ -17,21 +17,21 @@ import numpy as np
 from . import dataset, ncaa
 from .dataset import Table
 from .features import AT, MONOTONE, NAMES, flip
+from .matchup import EXTRAS, fit_weights, walk
 from .model import Bundle, Model, sigmoid
 from .ratings import Ratings
 from .strength import rate
 
-# Plays within a game share one outcome, so a few thousand games are the real
-# sample. Small trees and big leaves keep the model from memorizing games.
+# Plays within a game share one outcome, so the games are the real sample. Each
+# model sees a random slice of the plays, small trees and big leaves.
 PARAMS = {
-    "objective": "binary", "metric": "None", "learning_rate": 0.03,
-    "num_leaves": 8, "min_data_in_leaf": 20000, "lambda_l2": 100.0,
-    "bagging_fraction": 0.3, "bagging_freq": 1, "feature_fraction": 0.5,
-    "monotone_constraints": MONOTONE, "verbosity": -1,
+    "objective": "binary", "metric": "None", "learning_rate": 0.05,
+    "num_leaves": 8, "min_data_in_leaf": 5000, "lambda_l2": 100.0,
+    "feature_fraction": 0.5, "monotone_constraints": MONOTONE, "verbosity": -1,
 }
-FOLDS = 5
-STEP = 50
-MAX_ROUNDS = 500
+SLICE = 0.15
+STEP = 25
+MAX_ROUNDS = 300
 
 
 def brier(p, y, seconds=None) -> float:
@@ -47,32 +47,38 @@ def fit_slope(z: np.ndarray, y: np.ndarray) -> float:
     return float(w)
 
 
-def train(t: Table, rounds: int, models: int, params: dict = PARAMS) -> Model:
-    """Each game is learned twice, once from each bench."""
-    x, y = np.r_[t.x, flip(t.x)], np.r_[t.y, 1 - t.y]
-    z = x[:, AT["prior_z"]]
-    slope = fit_slope(z, y)
-    data = lgb.Dataset(x, y, init_score=slope * z, feature_name=NAMES,
-                       free_raw_data=False)
-    return Model([lgb.train(params | {"seed": seed}, data, rounds)
-                  for seed in range(models)], slope)
+def train(t: Table, rounds: int, models: int, params: dict = PARAMS,
+          part: float = SLICE, use: np.ndarray | None = None) -> Model:
+    """Each game is learned twice, once from each bench. `use` picks the rows,
+    without copying the whole table."""
+    use = np.ones(len(t.y), bool) if use is None else use
+    z, y = t.x[use, AT["prior_z"]].astype(float), t.y[use]
+    slope = fit_slope(np.r_[z, -z], np.r_[y, 1 - y])
+    boosters = []
+    for seed in range(models):
+        keep = np.random.default_rng(seed).random(len(t.y)) < part
+        keep &= use
+        x, y = np.r_[t.x[keep], flip(t.x[keep])], np.r_[t.y[keep], 1 - t.y[keep]]
+        data = lgb.Dataset(x, y, init_score=slope * x[:, AT["prior_z"]],
+                           feature_name=NAMES)
+        boosters.append(lgb.train(params | {"seed": seed}, data, rounds))
+    return Model(boosters, slope)
 
 
-def choose_rounds(t: Table, params: dict = PARAMS) -> tuple[int, float]:
-    """Number of trees with the best Brier score on held-out games."""
-    ids = np.unique(t.game)
-    fold = np.zeros(ids.max() + 1, int)
-    fold[ids] = np.random.default_rng(0).permutation(len(ids)) % FOLDS
-    fold, total = fold[t.game], Counter()
-    for f in range(FOLDS):
-        model, held = train(t.where(fold != f), MAX_ROUNDS, 1, params), t.where(fold == f)
+def choose_rounds(t: Table, last: int, params: dict = PARAMS) -> tuple[int, float]:
+    """Number of trees that did best on the two seasons before `last`, each
+    trained only on the seasons before it."""
+    total = Counter()
+    seasons = np.unique(t.season[t.season < last])[-2:]
+    for season in seasons:
+        model = train(t, MAX_ROUNDS, 1, params, use=t.season < season)
+        held = t.where((t.season == season) & (np.arange(len(t.y)) % 3 == 0))
         whole = model.boosters[0]
         for n in range(STEP, MAX_ROUNDS + 1, STEP):
             model.boosters = [lgb.Booster(model_str=whole.model_to_string(num_iteration=n))]
-            p = model.predict(held.x)
-            total[n] += np.sum(held.seconds * (p - held.y) ** 2)
+            total[n] += brier(model.predict(held.x), held.y, held.seconds) / len(seasons)
     best = min(total, key=total.get)
-    return best, float(total[best] / t.seconds.sum())
+    return best, float(total[best])
 
 
 PHASES = (("1st half", 1200, 2400), ("20-10 min left", 600, 1200),
@@ -139,6 +145,8 @@ def main() -> None:
     args.add_argument("--first", type=int, required=True)
     args.add_argument("--last", type=int, required=True)
     args.add_argument("--old", type=Path, help="clone of gamezoneR-data")
+    args.add_argument("--espn", type=Path, required=True, help="folder of ESPN season files")
+    args.add_argument("--table", type=Path, help="also save the training rows here")
     args.add_argument("--models", type=int, default=5)
     args.add_argument("--cache", type=Path, default=Path("data"))
     args.add_argument("--out", type=Path, default=Path("models"))
@@ -148,31 +156,45 @@ def main() -> None:
 
     # Games after the last season are never trained on: a second, later test.
     yesterday = ncaa.game_day() - timedelta(days=1)
-    seasons = [s for s in range(a.first, yesterday.year + 1)]
-    results, ids, cities = dataset.load_results(seasons, a.cache, yesterday)
+    results, ids, cities = dataset.load_history(a.first, a.cache, a.espn, yesterday)
+    facts, matchup = dataset.load_facts(a.espn, results, cities)
     views, strength = rate(results)
-    external = Ratings(a.out / "ratings")
-    for view, r in zip(views, results):
-        view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
-    games, players = dataset.load_games(results, ids, a.cache, a.old)
     members = dataset.division_one(results)
-    games = [g for g in games if all((g.season, team) in members for team in
-             (results[g.result].home, results[g.result].away))]
-    t = dataset.build(games, views)
-    used = Counter(games[i].season for i in np.unique(t.game))
-    for season, n in sorted(Counter(r.season for r in results).items()):
-        print(f"{season}: {n} results, {used[season]} Division I games with usable play-by-play")
+    division_one = np.array([(r.season, r.home) in members and (r.season, r.away) in members
+                             for r in results])
+    season = np.array([r.season for r in results])
+    rows = walk(results, facts, views, matchup)
+    matchup.weights = fit_weights(
+        rows, results, division_one & (season > a.first) & (season < a.last))
+    print("pregame weights:", dict(zip(["rating", "home"] + EXTRAS, matchup.weights)))
+    external = Ratings(a.out / "ratings")
+    for view, r, row in zip(views, results, rows):
+        matchup.adjust(view, row[2:])
+        view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
 
-    past = t.where(t.season < a.last)
-    rounds, cv = choose_rounds(past)
+    games, players = dataset.load_games(results, ids, a.cache, a.old)
+    have = {g.result for g in games}
+    tables = [dataset.build([g for g in games if division_one[g.result]], views)]
+    del games
+    tables += [t for _, t in dataset.espn_tables(a.espn, results, views, have)]
+    t = dataset.join(tables)
+    del tables
+    if a.table:
+        np.savez(a.table, x=t.x, y=t.y, game=t.game, season=t.season, seconds=t.seconds)
+    first = np.r_[True, t.game[1:] != t.game[:-1]]
+    used = Counter(t.season[first].tolist())
+    for year, n in sorted(Counter(season.tolist()).items()):
+        print(f"{year}: {n} results, {used[year]} Division I games with usable play-by-play")
+
+    rounds, cv = choose_rounds(t, a.last)
     print(f"cross-validation: {rounds} trees, Brier per second {cv:.4f}", flush=True)
     info = {"seasons": [a.first, a.last], "trees": rounds, "inputs": NAMES,
             "ratings_through": str(yesterday),
-            "test": report(f"TEST {a.last}", train(past, rounds, a.models),
+            "test": report(f"TEST {a.last}", train(t, rounds, a.models, use=t.season < a.last),
                            t.where(t.season == a.last))}
 
     # Ship a model refit on every season through the last one.
-    final = train(t.where(t.season <= a.last), rounds, a.models)
+    final = train(t, rounds, a.models, use=t.season <= a.last)
     if (t.season > a.last).any():
         info["later"] = report("LATER GAMES, shipped model", final,
                                t.where(t.season > a.last))
@@ -180,7 +202,7 @@ def main() -> None:
     info["importance"] = {NAMES[i]: round(float(gain[i] / gain.sum()), 4)
                           for i in np.argsort(-gain)}
     print("\nshare of the corrections:", info["importance"])
-    Bundle(final, strength, cities, players, info).save(a.out)
+    Bundle(final, strength, matchup, players, info).save(a.out)
 
 
 if __name__ == "__main__":

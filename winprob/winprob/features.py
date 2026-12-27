@@ -25,7 +25,7 @@ INPUTS = [
     ("projected_total", 1, 0), ("run", -1, 0), ("versus_expected", -1, 0),
     ("home_regulars", 1, 0), ("away_regulars", 1, 0), ("lineup_edge", -1, 0),
     ("three_luck", -1, 0), ("turnover_edge", -1, 0), ("rebound_edge", -1, 0),
-    ("foul_trouble", -1, 0), ("floor_ft", -1, 0), ("season_day", 1, 0),
+    ("foul_trouble", -1, 0), ("floor_ft", -1, 0), ("tired", -1, 0), ("season_day", 1, 0),
     ("prior_z", -1, 1),
 ]
 NAMES = [n for n, _, _ in INPUTS]
@@ -141,7 +141,7 @@ def game_states(plays: list, pre: Pregame,
                 h, a = max(h, home), max(a, away)
             gained = {1: h - home, -1: a - away}
             home, away, score_clock = h, a, (period, clock)
-        floor.play(text, side)
+        floor.play(text, side, REGULATION - left if period <= 2 else REGULATION)
         t = text.lower()
         if "foul" in t and "turnover" not in t and side:
             fouls[side] += 1
@@ -180,7 +180,8 @@ def game_states(plays: list, pre: Pregame,
             home_regulars, away_regulars, home_value - away_value,
             tally.luck, tally.turnovers, tally.rebounds,
             tally.trouble(min(1.0, played / REGULATION)),
-            floor.ft(1, who.home) - floor.ft(-1, who.away), float(pre.day),
+            floor.ft(1, who.home) - floor.ft(-1, who.away), floor.tired(1, played) - floor.tired(-1, played),
+            float(pre.day),
             float(prior_z(margin, left, pre.expected, pre.total, ball.side,
                           points_coming)),
         ]))

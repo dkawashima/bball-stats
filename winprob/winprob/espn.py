@@ -61,6 +61,28 @@ def schedule(folder: Path, season: int) -> list[OldGame]:
     return sorted(out.values(), key=lambda g: g.day)
 
 
+def details(folder: Path, season: int) -> dict:
+    """{game id: (city, whether it is a conference game, home and away conference)}"""
+    d = table(folder, "mbb_schedule", season, [
+        "game_id", "venue_address_city", "venue_address_state",
+        "conference_competition", "home_conference_id", "away_conference_id"])
+    return {g: (f"{c}, {s}" if c and s else "", bool(k), h, a)
+            for g, c, s, k, h, a in zip(*d.values())}
+
+
+def threes(folder: Path, season: int) -> dict:
+    """{(game id, "home" or "away"): shooting totals for matchup.shooting_luck()}"""
+    d = table(folder, "player_box", season, [
+        "game_id", "home_away", "three_point_field_goals_made",
+        "three_point_field_goals_attempted", "free_throws_made", "free_throws_attempted"])
+    out = defaultdict(lambda: dict.fromkeys(
+        ("three_made", "three_taken", "ft_made", "ft_taken"), 0))
+    for game, side, *stats in zip(*d.values()):
+        for name, value in zip(("three_made", "three_taken", "ft_made", "ft_taken"), stats):
+            out[game, side][name] += value or 0
+    return out
+
+
 def add_plays(folder: Path, season: int, games: list[OldGame]) -> None:
     wanted = {g.id: g for g in games}
     d = table(folder, "play_by_play", season, [

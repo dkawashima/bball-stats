@@ -125,12 +125,20 @@ class Floor:
     def __init__(self, home_starters=(), away_starters=(), home=(), away=()):
         self.on = {1: {key(n) for n in home_starters},
                    -1: {key(n) for n in away_starters}}
+        self.since = {1: {}, -1: {}}  # when each player last came in
         # Players already known for each team, to read names correctly.
         self.roster = {1: self.on[1] | set(home), -1: self.on[-1] | set(away)}
 
-    def play(self, text: str, side: int) -> None:
+    def play(self, text: str, side: int, now: float = 0.0) -> None:
+        """now: seconds played so far."""
         if not side or text[:3].lower() not in ("sub", "sta"):
             return
+        before = set(self.on[side])
+        self._change(text, side)
+        for name in self.on[side] - before:
+            self.since[side][name] = now
+
+    def _change(self, text: str, side: int) -> None:
         on = self.on[side]
         if m := SWAP.match(text):
             on.discard(key(m[2]))
@@ -148,6 +156,15 @@ class Floor:
                 on.add(next((o for o in options if o in known), options[0]))
         elif m := STARTER.match(text):
             on.add(key(m[1]))
+
+    def tired(self, side: int, now: float) -> float:
+        """Average minutes the players on the floor have gone without a rest.
+        Halftime counts as one."""
+        on = self.on[side]
+        if not 4 <= len(on) <= 6:
+            return float("nan")
+        half = 1200 if now >= 1200 else 0
+        return sum(now - max(half, self.since[side].get(n, 0)) for n in on) / len(on) / 60
 
     def ft(self, side: int, team: Team | None) -> float:
         """Average free throw percentage of the players on the floor."""

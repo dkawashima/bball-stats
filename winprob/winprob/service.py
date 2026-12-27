@@ -17,7 +17,7 @@ from .lineups import Lineups
 from .model import Bundle
 from .playtext import standardize
 from .ratings import Ratings
-from .strength import Pregame, is_neutral
+from .strength import Pregame, is_neutral, season_day
 
 log = logging.getLogger("winprob")
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "20"))
@@ -36,20 +36,28 @@ class Tracker:
         self.pregame: dict[str, Pregame] = {}
         self.cities: dict[str, str] = {}
         self.boxes: dict[str, dict] = {}
+        self.lineup_known: set[str] = set()
         self.last_success: float | None = None
 
     def pregame_view(self, g: ncaa.Game) -> Pregame:
-        neutral = is_neutral(g.home, self.cities.get(g.id, ""), self.bundle.cities)
+        m, city, day = self.bundle.matchup, self.cities.get(g.id, ""), ncaa.game_day()
+        neutral = is_neutral(g.home, city, m.cities)
         view = self.bundle.strength.pregame(g.home, g.away, neutral)
+        view.day = season_day(day)
+        m.adjust(view, m.extras(g.home, g.away, day, neutral, city,
+                                *self.starters(g).values()))
         view.expected = self.ratings.expected_margin(
-            g.home, g.away, ncaa.game_day(), view.expected)
+            g.home, g.away, day, view.expected)
         return view
 
-    def lineups(self, g: ncaa.Game) -> Lineups:
+    def starters(self, g: ncaa.Game) -> dict[str, list]:
         box = self.boxes.get(g.id, {})
-        starters = lambda side: [p[0] for p in box.get(side, []) if p[1]]
+        return {side: [p[0] for p in box.get(side, []) if p[1]]
+                for side in ("home", "away")}
+
+    def lineups(self, g: ncaa.Game) -> Lineups:
         return Lineups(self.bundle.teams.get(g.home), self.bundle.teams.get(g.away),
-                       starters("home"), starters("away"))
+                       *self.starters(g).values())
 
     def score_plays(self, g: ncaa.Game, plays: list) -> list[dict]:
         """Home win probability after every play."""
@@ -88,9 +96,14 @@ class Tracker:
         current = {}
         for g in games:
             old = self.games.get(g.id, {})
-            # Fix the pregame view once a game starts, so it can't drift.
-            if g.state == "pre" or g.id not in self.pregame:
+            # Fix the pregame view once a game starts and its starters are known,
+            # so it can't drift.
+            known = any(self.starters(g).values())
+            if (g.state == "pre" or g.id not in self.pregame
+                    or known and g.id not in self.lineup_known):
                 self.pregame[g.id] = self.pregame_view(g)
+            if known:
+                self.lineup_known.add(g.id)
             view = self.pregame[g.id]
             row = asdict(g) | {"expected_margin": round(view.expected, 1),
                                "neutral": view.neutral, "home_win_prob": None,

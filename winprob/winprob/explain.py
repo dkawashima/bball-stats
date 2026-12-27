@@ -30,7 +30,7 @@ GROUPS = {
     "pace": ["expected_total", "projected_total"],  # holds points so far
     "last four minutes": ["run"],
     "players on the floor": ["home_regulars", "away_regulars", "lineup_edge",
-                             "floor_ft"],
+                             "floor_ft", "tired"],
     "game stats so far": ["three_luck", "turnover_edge", "rebound_edge",
                           "foul_trouble"],
 }

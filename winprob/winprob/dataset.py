@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import download, espn, gamezone
+from . import download, espn, gamezone, matchup
 from .features import decided, game_states
 from .lineups import Lineups, Team, box_rows
+from .matchup import Facts, Matchup
 from .strength import Result, home_cities, is_neutral
 
 
@@ -54,6 +55,7 @@ def same_games(old: list, results: list[Result],
     return matched
 
 
+NCAA_FIRST = 2021  # first season with results downloaded from NCAA.com
 MIN_STATES = 50  # fewer means the play-by-play is mostly missing
 
 
@@ -81,6 +83,65 @@ def espn_results(folder: Path, seasons: list[int], alias: dict) -> list[Result]:
     return [Result(s, g.day, name(g.home), name(g.away), g.home_score,
                    g.away_score, g.neutral)
             for s in seasons for g in espn.schedule(folder, s)]
+
+
+def load_history(first: int, cache: Path, folder: Path,
+                 until: date) -> tuple[list, list, list]:
+    """load_results() back to `first`, with ESPN's results before 2021-22."""
+    new, ids, cities = load_results(list(range(NCAA_FIRST, until.year + 1)), cache, until)
+    alias = {}
+    for season in sorted({r.season for r in new}, reverse=True):
+        learned = {}
+        same_games(espn.schedule(folder, season),
+                   [r for r in new if r.season == season], learned)
+        alias = learned | alias
+    old = espn_results(folder, list(range(first, NCAA_FIRST)), alias)
+    return old + new, [None] * len(old) + ids, [""] * len(old) + cities
+
+
+def load_facts(folder: Path, results: list[Result],
+               cities: list[str]) -> tuple[list[Facts], Matchup]:
+    """What ESPN's files say about each result, and an empty Matchup that knows
+    every team's home city and conference. Fills in luck and neutral courts."""
+    facts = [Facts(city=c) for c in cities]
+    conference = {}
+    for season in sorted({r.season for r in results}):
+        listed, box = espn.schedule(folder, season), espn.boxes(folder, season)
+        details, shots = espn.details(folder, season), espn.threes(folder, season)
+        offset = next(i for i, r in enumerate(results) if r.season == season)
+        match = same_games(listed, [r for r in results if r.season == season])
+        for i, (index, swapped) in match.items():
+            g, r, f = listed[i], results[index + offset], facts[index + offset]
+            b = box.get(g.id) or {"home": [], "away": []}
+            f.home, f.away = b["home"], b["away"]
+            luck = matchup.shooting_luck(shots[g.id, "home"], shots[g.id, "away"])
+            city, f.conference, *leagues = details[g.id]
+            f.city = city or f.city
+            r.neutral = g.neutral
+            if swapped:
+                f.home, f.away, luck, leagues = f.away, f.home, -luck, leagues[::-1]
+            r.luck = luck if b["home"] and b["away"] else 0.0
+            conference.update(zip((r.home, r.away), leagues))
+    out = Matchup(home_cities([(r.home, f.city) for r, f in zip(results, facts)
+                               if not r.neutral]),
+                  places({f.city for f in facts}))
+    out.conference = {t: str(c) for t, c in conference.items() if c}
+    return facts, out
+
+
+def places(cities: set[str]) -> dict[str, tuple]:
+    """(latitude, longitude) of each US city we can find."""
+    from geonamescache import GeonamesCache  # only needed for training
+
+    tidy = lambda c: c.lower().replace("saint ", "st. ")
+    found, size = {}, Counter()
+    for c in GeonamesCache(min_city_population=500).get_cities().values():
+        if c["countrycode"] == "US":
+            for name in {c["name"], *c["alternatenames"]}:
+                k = tidy(f"{name}, {c['admin1code']}")
+                if c["population"] >= size[k]:
+                    found[k], size[k] = (c["latitude"], c["longitude"]), c["population"]
+    return {c: found[tidy(c)] for c in sorted(cities) if tidy(c) in found}
 
 
 def espn_tables(folder: Path, results: list[Result], views: list,
@@ -130,15 +191,16 @@ def join(tables: list) -> "Table":
 
 
 def load_results(seasons: list[int], cache: Path,
-                 until: date) -> tuple[list, list, dict]:
-    """Every result in date order, the matching NCAA game ids, and home cities."""
+                 until: date) -> tuple[list, list, list]:
+    """Every result in date order, with its NCAA game id and city."""
     listed = download.download(seasons, cache, until, plays=False)
     cities = download.load_extra(cache, "cities")
     homes = home_cities([(g.home, cities.get(g.id, "")) for _, _, g in listed])
     results = [Result(s, day, g.home, g.away, g.home_score, g.away_score,
                       is_neutral(g.home, cities.get(g.id, ""), homes))
                for s, day, g in listed]
-    return results, [g.id for _, _, g in listed], homes
+    return (results, [g.id for _, _, g in listed],
+            [cities.get(g.id, "") for _, _, g in listed])
 
 
 def next_season(teams: dict[str, Team]) -> dict[str, Team]:
@@ -151,7 +213,7 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
     games, covered = [], set()
     if old_data:
         teams = defaultdict(Team)
-        for season in sorted({r.season for r in results}):
+        for season in sorted({r.season for r, i in zip(results, ids) if i}):
             teams = next_season(teams)
             old = gamezone.read_season(old_data, season)
             with ProcessPoolExecutor() as pool:
@@ -167,8 +229,6 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
                     index, swapped = match[i]
                     index += offset
                     covered.add(index)
-                    if g.neutral:
-                        results[index].neutral = True
                     games.append(Game(
                         season, g.day, "gamezone", index, swapped,
                         g.home_score > g.away_score,
@@ -181,7 +241,7 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
         if r.season != season:
             teams, season = next_season(teams), r.season
         box = {s: box_rows(rows) for s, rows in boxes.get(game_id, {}).items()}
-        if index not in covered:
+        if index not in covered and game_id:
             plays = download.load_plays(cache, game_id)
             if usable(plays, r.home_score, r.away_score):
                 starters = lambda s: [p[0] for p in box.get(s, []) if p[1]]

@@ -11,6 +11,7 @@ import numpy as np
 
 from .features import AT, flip
 from .lineups import Team
+from .matchup import Matchup
 from .strength import Strength
 
 
@@ -40,10 +41,10 @@ class Model:
 class Bundle:
     """Everything the live service needs."""
 
-    def __init__(self, model=None, strength=None, cities=None, teams=None, info=None):
+    def __init__(self, model=None, strength=None, matchup=None, teams=None, info=None):
         self.model: Model = model or Model()
         self.strength: Strength = strength or Strength()
-        self.cities: dict[str, str] = cities or {}  # each team's home city
+        self.matchup: Matchup = matchup or Matchup()
         self.teams: dict[str, Team] = teams or {}  # this season's player usage
         self.info: dict = info or {}
 
@@ -56,7 +57,7 @@ class Bundle:
         (folder / "model.json").write_text(json.dumps({
             **self.info, "slope": self.model.slope}, indent=1))
         (folder / "teams.json").write_text(json.dumps({
-            "strength": self.strength.to_dict(), "cities": self.cities,
+            "strength": self.strength.to_dict(), "matchup": self.matchup.to_dict(),
             "players": {t: team.to_list() for t, team in sorted(self.teams.items())},
         }))
 
@@ -70,5 +71,5 @@ class Bundle:
         boosters = [lgb.Booster(model_file=str(p))
                     for p in sorted(folder.glob("lgbm-*.txt"))]
         return cls(Model(boosters, info["slope"]),
-                   Strength.from_dict(teams["strength"]), teams["cities"],
+                   Strength.from_dict(teams["strength"]), Matchup.from_dict(teams["matchup"]),
                    {t: Team.from_list(v) for t, v in teams["players"].items()}, info)

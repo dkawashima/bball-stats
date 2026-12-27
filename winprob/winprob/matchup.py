@@ -1,0 +1,189 @@
+"""Pregame adjustments on top of the team ratings.
+
+Each is worked out from earlier games only (plus tonight's starters), as home
+minus away. Their weights come from a regression in train.py.
+"""
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import date
+
+import numpy as np
+
+from .lineups import key
+from .strength import Pregame
+
+EXTRAS = ["returning", "roster", "starters_out", "home_record", "travel",
+          "conference", "back_to_back"]
+NEW_TEAM_GAMES = 8  # roster news fades as this season's results come in
+REGULAR_MINUTES = 18
+
+
+@dataclass
+class Facts:
+    """What the sources say about one game besides the score."""
+    home: list = field(default_factory=list)  # [name, starter, minutes, production, ...]
+    away: list = field(default_factory=list)
+    luck: float = 0.0  # points of home margin that came from lucky shooting
+    city: str = ""  # "City, ST"
+    conference: bool = False
+
+
+def shooting_luck(home: dict, away: dict) -> float:
+    """Points above what each side's threes and free throws usually bring, with
+    part of it credited to skill. The shares did best on 2017-18 to 2024-25."""
+    threes = lambda s: 3 * (s["three_made"] - 0.34 * s["three_taken"])
+    frees = lambda s: s["ft_made"] - 0.715 * s["ft_taken"]
+    return 0.3 * (threes(home) - threes(away)) + 0.5 * (frees(home) - frees(away))
+
+
+def distance(a, b) -> float | None:
+    """Kilometres between two (latitude, longitude) points."""
+    if not a or not b:
+        return None
+    p, q, r, s = map(math.radians, (*a, *b))
+    c = math.sin(p) * math.sin(r) + math.cos(p) * math.cos(r) * math.cos(q - s)
+    return 6371 * math.acos(max(-1.0, min(1.0, c)))
+
+
+class Matchup:
+    def __init__(self, cities=None, places=None):
+        self.cities: dict[str, str] = cities or {}  # each team's home city
+        self.places: dict[str, tuple] = places or {}  # city to (lat, lon)
+        self.conference: dict[str, str] = {}
+        # Rating margin, home court, then EXTRAS.
+        self.weights = [1.0, 3.3] + [0.0] * len(EXTRAS)
+        self.edge = defaultdict(lambda: [0.0, 0])  # home results beyond expected
+        self.last_season: dict = {}  # {team: {player: [minutes, production]}}
+        self.moved: dict = {}  # the same, by player alone
+        self.season = None
+        self.new_season(None)
+
+    def new_season(self, season) -> None:
+        self.last_season = {t: dict(p) for t, p in getattr(self, "players", {}).items()}
+        self.moved = {n: v for p in self.last_season.values() for n, v in p.items()}
+        self.season = season
+        self.players = defaultdict(dict)
+        self.games = Counter()
+        self.last_day: dict[str, date] = {}
+        self.starts = defaultdict(dict)  # {team: {player: game numbers started}}
+
+    def _team(self, team: str, day: date, starters: list, roster: set) -> list:
+        fade = math.exp(-self.games[team] / NEW_TEAM_GAMES)
+        before = self.last_season.get(team, {})
+        roster = roster or set(self.players[team])
+        returning = brought = 0.0
+        if before and roster:
+            total = sum(p[0] for p in before.values())
+            returning = 10 * fade * (sum(before[n][0] for n in roster if n in before)
+                                     / total - 0.55)
+        if self.moved and roster:
+            brought = fade * sum((before.get(n) or self.moved.get(n) or (0, 0))[1]
+                                 for n in roster) / 300
+        out = 0.0
+        played, tonight = self.games[team], {key(n) for n in starters}
+        regulars = [n for n, starts in self.starts[team].items()
+                    if sum(g >= played - 3 for g in starts) >= 2
+                    and self.players[team][n][0] > REGULAR_MINUTES * played]
+        # Two sources can spell names differently, so require most to match.
+        if played >= 4 and len(tonight & set(self.players[team])) >= 4:
+            out = sum(self.players[team][n][0] / played / 40
+                      for n in regulars if n not in tonight)
+        rest = (day - self.last_day[team]).days if team in self.last_day else 9
+        return [returning, brought, out, float(rest <= 1)]
+
+    def extras(self, home: str, away: str, day: date, neutral: bool, city: str = "",
+               home_starters=(), away_starters=(), rosters=(None, None),
+               conference: bool | None = None) -> list[float]:
+        h = self._team(home, day, home_starters, rosters[0])
+        a = self._team(away, day, away_starters, rosters[1])
+        record = 0.0
+        if not neutral:
+            for k in (home, "at " + away):
+                total, n = self.edge[k] if k in self.edge else (0.0, 0)
+                record += total / (n + 30)
+        spot = self.places.get(city or ("" if neutral else self.cities.get(home, "")))
+        far = [distance(self.places.get(self.cities.get(t, "")), spot)
+               for t in (home, away)]
+        travel = (0.0 if None in far else
+                  math.log1p(far[1] / 200) - math.log1p(far[0] / 200))
+        if conference is None:
+            c = self.conference.get(home)
+            conference = bool(c) and c == self.conference.get(away)
+        return [h[0] - a[0], h[1] - a[1], h[2] - a[2], record, travel,
+                float(conference and not neutral), h[3] - a[3]]
+
+    def adjust(self, view: Pregame, extras: list[float]) -> None:
+        w, base, at_home = self.weights, view.expected - view.edge, float(not view.neutral)
+        view.edge = w[1] * at_home
+        view.expected = w[0] * base + view.edge + float(np.dot(w[2:], extras))
+
+    def record(self, home, away, day, neutral, facts: Facts, surprise: float) -> None:
+        """surprise: home margin beyond the rating's expectation."""
+        if not neutral:
+            for k in (home, "at " + away):
+                self.edge[k][0] += max(-25.0, min(25.0, surprise))
+                self.edge[k][1] += 1
+        for team, box in ((home, facts.home), (away, facts.away)):
+            for name, starter, minutes, production, *_ in box:
+                if not minutes:
+                    continue
+                p = self.players[team].setdefault(key(name), [0.0, 0.0])
+                p[0] += minutes
+                p[1] += production
+                if starter:
+                    self.starts[team].setdefault(key(name), []).append(self.games[team])
+            self.games[team] += 1
+            self.last_day[team] = day
+
+    def to_dict(self) -> dict:
+        short = lambda d: {t: {n: [round(v[0]), round(v[1], 1)] for n, v in p.items()}
+                           for t, p in d.items()}
+        return {"cities": self.cities, "places": self.places,
+                "conference": self.conference, "weights": self.weights, "season": self.season,
+                "edge": {k: [round(v[0], 1), v[1]] for k, v in self.edge.items()},
+                "last_season": short(self.last_season), "players": short(self.players),
+                "games": self.games, "starts": self.starts,
+                "last_day": {t: str(d) for t, d in self.last_day.items()}}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Matchup":
+        m = cls(d["cities"], d["places"])
+        m.conference, m.season, m.last_season = d["conference"], d["season"], d["last_season"]
+        m.weights = d["weights"]
+        m.moved = {n: v for p in m.last_season.values() for n, v in p.items()}
+        m.edge.update(d["edge"])
+        m.players.update(d["players"])
+        m.starts.update(d["starts"])
+        m.games.update(d["games"])
+        m.last_day = {t: date.fromisoformat(v) for t, v in d["last_day"].items()}
+        return m
+
+
+def walk(results: list, facts: list, views: list, matchup: Matchup) -> np.ndarray:
+    """One row per result: rating margin, home court, then EXTRAS. Uses only
+    what was known before each game, and leaves `matchup` ready for the next."""
+    opening = defaultdict(set)  # rosters are public before the season starts
+    seen = Counter()
+    for r, f in zip(results, facts):
+        for team, box in ((r.home, f.home), (r.away, f.away)):
+            seen[r.season, team] += bool(box)
+            if seen[r.season, team] <= 3:
+                opening[r.season, team] |= {key(p[0]) for p in box}
+    rows = []
+    for r, f, v in zip(results, facts, views):
+        if r.season != matchup.season:
+            matchup.new_season(r.season)
+        starters = [[p[0] for p in box if p[1]] for box in (f.home, f.away)]
+        rosters = [opening[r.season, t] for t in (r.home, r.away)]
+        rows.append([v.expected - v.edge, float(not r.neutral)] + matchup.extras(
+            r.home, r.away, r.day, r.neutral, f.city, *starters, rosters, f.conference))
+        matchup.record(r.home, r.away, r.day, r.neutral, f,
+                       r.home_score - r.away_score - v.expected)
+    return np.array(rows)
+
+
+def fit_weights(rows: np.ndarray, results: list, use: np.ndarray) -> list[float]:
+    margin = np.array([r.home_score - r.away_score for r in results], float)
+    solved = np.linalg.lstsq(rows[use], np.clip(margin[use], -40, 40), rcond=None)[0]
+    return [round(float(w), 4) for w in solved]

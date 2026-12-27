@@ -34,6 +34,7 @@ class Result:
     home_score: int
     away_score: int
     neutral: bool
+    luck: float = 0.0  # points of margin from lucky shooting
 
 
 @dataclass
@@ -106,7 +107,7 @@ def rate(results: list[Result], settings: Settings | None = None,
         prior_pace = np.array([s.carry * final_pace.get(t, 0.0) for t in teams])
         h = np.array([index[r.home] for r in games])
         a = np.array([index[r.away] for r in games])
-        target = np.array([np.clip(r.home_score - r.away_score, -s.cap, s.cap)
+        target = np.array([np.clip(r.home_score - r.away_score - r.luck, -s.cap, s.cap)
                            - (0 if r.neutral else s.home_edge) for r in games])
         total = np.array([r.home_score + r.away_score - s.average_total
                           for r in games], float)
