@@ -11,63 +11,82 @@ import httpx
 from fastapi import FastAPI, HTTPException
 
 from . import ncaa
-from .features import decided, game_states, prior_z
-from .model import Model
+from .features import AT, decided, game_states
+from .lineups import Lineups
+from .model import Bundle
 from .ratings import Ratings
+from .strength import Pregame, is_neutral
 
 log = logging.getLogger("winprob")
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "20"))
 
 
 class Tracker:
-    def __init__(self, model: Model, ratings: Ratings | None = None):
-        self.model = model
+    def __init__(self, bundle: Bundle, ratings: Ratings | None = None):
+        self.bundle = bundle
         self.ratings = ratings or Ratings()
         self.games: dict[str, dict] = {}
+        self.pregame: dict[str, Pregame] = {}
+        self.cities: dict[str, str] = {}
+        self.boxes: dict[str, dict] = {}
         self.last_success: float | None = None
 
-    def score_plays(self, plays: list, expected: float) -> list[dict]:
+    def pregame_view(self, g: ncaa.Game) -> Pregame:
+        neutral = is_neutral(g.home, self.cities.get(g.id, ""), self.bundle.cities)
+        view = self.bundle.strength.pregame(g.home, g.away, neutral)
+        view.expected = self.ratings.expected_margin(
+            g.home, g.away, ncaa.game_day(), view.expected)
+        return view
+
+    def lineups(self, g: ncaa.Game) -> Lineups:
+        box = self.boxes.get(g.id, {})
+        starters = lambda side: [p[0] for p in box.get(side, []) if p[1]]
+        return Lineups(self.bundle.teams.get(g.home), self.bundle.teams.get(g.away),
+                       starters("home"), starters("away"))
+
+    def score_plays(self, g: ncaa.Game, plays: list) -> list[dict]:
         """Home win probability after every play."""
-        states = game_states(plays, expected)
+        states = game_states(plays, self.pregame[g.id], self.lineups(g))
         if not states:
             return []
         rows = []
-        for (i, state), p in zip(states, self.model.predict([s for _, s in states])):
+        for (i, state), p in zip(states, self.bundle.model.predict(
+                [s for _, s in states])):
             period, clock, _, _, by_home, text = plays[i]
             if decided(period, state):
                 p = float(state[0] > 0)
             rows.append({
                 "period": period, "clock": clock, "margin": state[0],
-                "possession": {1: "home", -1: "away"}.get(state[4]),
+                "possession": {1: "home", -1: "away"}.get(state[AT["possession"]]),
                 "by_home_team": by_home, "text": text,
                 "home_win_prob": round(float(p), 4),
             })
         return rows
 
-    def from_scoreboard(self, g: ncaa.Game, expected: float) -> float:
+    def from_scoreboard(self, g: ncaa.Game) -> float:
         """Used before any plays arrive."""
-        margin = g.home_score - g.away_score
-        z = prior_z(margin, g.seconds_left, expected)
-        state = [margin, g.seconds_left, 0.0, expected, 0, 0, 0, z]
-        return round(float(self.model.predict([state])[0]), 4)
+        period = 1 if g.seconds_left > 1200 else 2
+        left = int(g.seconds_left) - (1200 if period == 1 else 0)
+        clock = f"{left // 60}:{left % 60:02}"
+        play = [period, clock, g.home_score, g.away_score, None, ""]
+        (_, state), = game_states([play], self.pregame[g.id])
+        return round(float(self.bundle.model.predict([state])[0]), 4)
 
     def update(self, games: list[ncaa.Game], plays: dict[str, list]) -> None:
         current = {}
         for g in games:
             old = self.games.get(g.id, {})
-            # Fix the pregame number once a game starts, so it can't drift.
-            expected = old.get("expected_margin")
-            if expected is None or g.state == "pre":
-                expected = self.ratings.expected_margin(
-                    g.home, g.away, ncaa.game_day(),
-                    self.model.strength.expected(g.home, g.away))
-            row = asdict(g) | {"expected_margin": round(expected, 1),
-                               "home_win_prob": None,
+            # Fix the pregame view once a game starts, so it can't drift.
+            if g.state == "pre" or g.id not in self.pregame:
+                self.pregame[g.id] = self.pregame_view(g)
+            view = self.pregame[g.id]
+            row = asdict(g) | {"expected_margin": round(view.expected, 1),
+                               "neutral": view.neutral, "home_win_prob": None,
                                "plays": old.get("plays", []),
                                "plays_final": old.get("plays_final", False)}
             # NCAA can correct earlier plays, so rescore the whole game.
             if plays.get(g.id):
-                row["plays"] = self.score_plays(plays[g.id], expected)
+                row["plays"] = self.score_plays(g, plays[g.id])
                 row["plays_final"] = g.state == "post"
             # A "post" game with a level score was postponed or canceled.
             if g.state == "post":
@@ -76,7 +95,7 @@ class Tracker:
             elif row["plays"]:
                 row["home_win_prob"] = row["plays"][-1]["home_win_prob"]
             elif g.seconds_left is not None:
-                row["home_win_prob"] = self.from_scoreboard(g, expected)
+                row["home_win_prob"] = self.from_scoreboard(g)
             else:
                 log.warning("unreadable clock: %r %r", g.period, g.clock)
             current[g.id] = row
@@ -90,13 +109,24 @@ class Tracker:
     def poll(self, client: httpx.Client, pool: ThreadPoolExecutor) -> None:
         games = ncaa.fetch_scoreboard(client)
 
-        def fetch(g):
+        def attempt(what, call, g):
             try:
-                return g.id, ncaa.parse_plays(ncaa.fetch_pbp(client, g.id))
+                return call(client, g.id)
             except Exception:
-                log.exception("no plays for game %s", g.id)
+                log.exception("no %s for game %s", what, g.id)
+
+        def fetch(g):
+            if g.id not in self.cities:
+                city = attempt("city", ncaa.fetch_city, g)
+                if city is not None:
+                    self.cities[g.id] = city
+            if not self.needs_plays(g):
                 return g.id, []
-        self.update(games, dict(pool.map(fetch, filter(self.needs_plays, games))))
+            if not any(p[1] for p in self.boxes.get(g.id, {}).get("home", [])):
+                self.boxes[g.id] = attempt("box score", ncaa.fetch_box, g) or {}
+            raw = attempt("plays", ncaa.fetch_pbp, g)
+            return g.id, ncaa.parse_plays(raw) if raw else []
+        self.update(games, dict(pool.map(fetch, games)))
 
     async def run(self) -> None:
         with httpx.Client(timeout=10) as client, ThreadPoolExecutor(4) as pool:
@@ -109,7 +139,7 @@ class Tracker:
                 await asyncio.sleep(POLL_SECONDS)
 
 
-tracker = Tracker(Model.load(os.getenv("MODEL_DIR", "models")),
+tracker = Tracker(Bundle.load(os.getenv("MODEL_DIR", "models")),
                   Ratings(os.getenv("RATINGS_DIR", "models/ratings")))
 
 
@@ -127,7 +157,7 @@ app = FastAPI(title="CBB win probability", lifespan=lifespan)
 def health():
     age = None if tracker.last_success is None else time.time() - tracker.last_success
     return {"ok": True, "seconds_since_poll": age,
-            "trained_model": bool(tracker.model.boosters)}
+            "trained_model": bool(tracker.bundle.model.boosters)}
 
 
 @app.get("/games")

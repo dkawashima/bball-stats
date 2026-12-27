@@ -73,19 +73,21 @@ def usable(plays: list, home_score: int, away_score: int) -> bool:
     return bool(scores) and tuple(scores[-1]) == (home_score, away_score)
 
 
-def load_results(seasons: list[int], cache: Path, until: date) -> tuple[list, list]:
-    """Every result in date order, and the matching NCAA game ids."""
+def load_results(seasons: list[int], cache: Path,
+                 until: date) -> tuple[list, list, dict]:
+    """Every result in date order, the matching NCAA game ids, and home cities."""
     listed = download.download(seasons, cache, until, plays=False)
     cities = download.load_extra(cache, "cities")
     homes = home_cities([(g.home, cities.get(g.id, "")) for _, _, g in listed])
     results = [Result(s, day, g.home, g.away, g.home_score, g.away_score,
                       is_neutral(g.home, cities.get(g.id, ""), homes))
                for s, day, g in listed]
-    return results, [g.id for _, _, g in listed]
+    return results, [g.id for _, _, g in listed], homes
 
 
 def load_games(results: list[Result], ids: list[str], cache: Path,
-               old_data: Path | None) -> list[Game]:
+               old_data: Path | None) -> tuple[list[Game], dict[str, Team]]:
+    """Games with usable play-by-play, and the last season's player usage."""
     games, covered = [], set()
     if old_data:
         for season in sorted({r.season for r in results}):
@@ -130,7 +132,7 @@ def load_games(results: list[Result], ids: list[str], cache: Path,
         if box:
             teams[r.home].add(box["home"])
             teams[r.away].add(box["away"])
-    return games
+    return games, teams
 
 
 @dataclass

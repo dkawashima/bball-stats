@@ -41,6 +41,17 @@ class Team:
                         for n, p in self.players.items()})
         return Team(self.games, self.minutes, self.production, players)
 
+    def to_list(self) -> list:
+        return [self.games, round(self.minutes, 1), round(self.production, 1),
+                {n: [p.games, round(p.minutes, 1), round(p.production, 1)]
+                 for n, p in self.players.items()}]
+
+    @classmethod
+    def from_list(cls, data: list) -> "Team":
+        players = defaultdict(Player)
+        players.update({n: Player(*p) for n, p in data[3].items()})
+        return cls(*data[:3], players)
+
     def add(self, box: list) -> None:
         """box: [name, starter, minutes, production] rows for one game."""
         played = [r for r in box if r[2] > 0]
@@ -89,9 +100,11 @@ def box_rows(rows: list) -> list:
 class Floor:
     """Follows substitutions for both teams through one game."""
 
-    def __init__(self, home_starters=(), away_starters=()):
+    def __init__(self, home_starters=(), away_starters=(), home=(), away=()):
         self.on = {1: {key(n) for n in home_starters},
                    -1: {key(n) for n in away_starters}}
+        # Players already known for each team, to read names correctly.
+        self.roster = {1: self.on[1] | set(home), -1: self.on[-1] | set(away)}
 
     def play(self, text: str, side: int) -> None:
         if not side or text[:3].lower() not in ("sub", "sta"):
@@ -109,7 +122,8 @@ class Floor:
             if m[1].lower() == "out":
                 on.discard(next((o for o in options if o in on), options[0]))
             else:
-                on.add(options[0])
+                known = self.roster[side]
+                on.add(next((o for o in options if o in known), options[0]))
         elif m := STARTER.match(text):
             on.add(key(m[1]))
 

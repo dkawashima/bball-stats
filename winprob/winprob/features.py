@@ -81,7 +81,9 @@ def game_states(plays: list, pre: Pregame,
                 who: Lineups | None = None) -> list[tuple[int, list[float]]]:
     """(play index, inputs) for each play with a readable clock and score."""
     who = who or Lineups()
-    floor = Floor(who.home_starters, who.away_starters)
+    floor = Floor(who.home_starters, who.away_starters,
+                  who.home.players if who.home else (),
+                  who.away.players if who.away else ())
     states, history = [], []
     home = away = ball = coming = 0
     half, last_period = None, None

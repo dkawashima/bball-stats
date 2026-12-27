@@ -38,7 +38,8 @@ class Game:
 
 
 def clock_seconds(clock: str) -> float | None:
-    match = re.fullmatch(r"(\d*):?(\d+(?:\.\d+)?)", clock.strip())
+    # Some seasons add hundredths: "14:00:00" is 14 minutes, not 14 hours.
+    match = re.fullmatch(r"(?:(\d*):)?(\d+(?:\.\d+)?)(?::\d\d)?", clock.strip())
     if not match:
         return None
     return int(match[1] or 0) * 60 + float(match[2])

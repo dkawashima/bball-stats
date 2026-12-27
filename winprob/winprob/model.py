@@ -1,7 +1,7 @@
 """Home win probability for game states built by features.game_states().
 
-Averages a set of LightGBM models. With no trained models it falls back to a
-Brownian-motion formula.
+An average of LightGBM models, each a set of small corrections to a
+random-walk formula. With no trained models, the formula alone is used.
 """
 import json
 from pathlib import Path
@@ -9,36 +9,66 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 
-from .features import NAMES
+from .features import AT, flip
+from .lineups import Team
 from .strength import Strength
 
-PRIOR_Z = NAMES.index("prior_z")
-MARGIN = NAMES.index("margin")
-SECONDS_LEFT = NAMES.index("seconds_left")
-OVERTIME = NAMES.index("overtime")
+
+def sigmoid(raw):
+    return 1 / (1 + np.exp(-np.clip(raw, -35, 35)))
 
 
 class Model:
-    def __init__(self, boosters: list | None = None, slope: float = 1.6,
-                 team_ratings: dict[str, float] | None = None):
+    def __init__(self, boosters: list | None = None, slope: float = 1.4):
         self.boosters = boosters or []
-        # Log-odds per unit of prior_z; the trees correct this starting point.
-        self.slope = slope
-        self.strength = Strength(team_ratings)
+        self.slope = slope  # log-odds per unit of prior_z
 
-    @classmethod
-    def load(cls, folder: str | Path) -> "Model":
-        info = Path(folder) / "model.json"
-        if not info.exists():
-            return cls()
-        data = json.loads(info.read_text())
-        return cls([lgb.Booster(model_file=str(Path(folder) / name))
-                    for name in data["files"]],
-                   data["slope"], data["team_ratings"])
+    def _one_way(self, x: np.ndarray) -> np.ndarray:
+        base = self.slope * x[:, AT["prior_z"]]
+        if not self.boosters:
+            return sigmoid(base)
+        return np.mean([sigmoid(base + b.predict(x, raw_score=True))
+                        for b in self.boosters], axis=0)
 
     def predict(self, states: list | np.ndarray) -> np.ndarray:
+        """Average of the view from each bench, so swapping the teams always
+        gives exactly the opposite answer."""
         x = np.asarray(states, dtype=float)
-        base = self.slope * x[:, PRIOR_Z]
-        raw = [base + b.predict(x, raw_score=True) for b in self.boosters] or [base]
-        p = np.mean([1 / (1 + np.exp(-np.clip(r, -35, 35))) for r in raw], axis=0)
-        return p
+        return (self._one_way(x) + 1 - self._one_way(flip(x))) / 2
+
+
+class Bundle:
+    """Everything the live service needs."""
+
+    def __init__(self, model=None, strength=None, cities=None, teams=None, info=None):
+        self.model: Model = model or Model()
+        self.strength: Strength = strength or Strength()
+        self.cities: dict[str, str] = cities or {}  # each team's home city
+        self.teams: dict[str, Team] = teams or {}  # this season's player usage
+        self.info: dict = info or {}
+
+    def save(self, folder: Path) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        for old in folder.glob("lgbm-*.txt"):
+            old.unlink()
+        for i, booster in enumerate(self.model.boosters):
+            booster.save_model(str(folder / f"lgbm-{i}.txt"))
+        (folder / "model.json").write_text(json.dumps({
+            **self.info, "slope": self.model.slope}, indent=1))
+        (folder / "teams.json").write_text(json.dumps({
+            "strength": self.strength.to_dict(), "cities": self.cities,
+            "players": {t: team.to_list() for t, team in sorted(self.teams.items())},
+        }))
+
+    @classmethod
+    def load(cls, folder: str | Path) -> "Bundle":
+        folder = Path(folder)
+        if not (folder / "model.json").exists():
+            return cls()
+        info = json.loads((folder / "model.json").read_text())
+        teams = json.loads((folder / "teams.json").read_text())
+        boosters = [lgb.Booster(model_file=str(p))
+                    for p in sorted(folder.glob("lgbm-*.txt"))]
+        return cls(Model(boosters, info["slope"]),
+                   Strength.from_dict(teams["strength"]), teams["cities"],
+                   {t: Team.from_list(v) for t, v in teams["players"].items()}, info)
