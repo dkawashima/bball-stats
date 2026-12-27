@@ -104,12 +104,14 @@ def load_facts(folder: Path, results: list[Result],
     """What ESPN's files say about each result, and an empty Matchup that knows
     every team's home city and conference. Fills in luck and neutral courts."""
     facts = [Facts(city=c) for c in cities]
-    conference = {}
+    conference, names = {}, {}
     for season in sorted({r.season for r in results}):
         listed, box = espn.schedule(folder, season), espn.boxes(folder, season)
         details, shots = espn.details(folder, season), espn.threes(folder, season)
         offset = next(i for i, r in enumerate(results) if r.season == season)
-        match = same_games(listed, [r for r in results if r.season == season])
+        learned = {}
+        match = same_games(listed, [r for r in results if r.season == season], learned)
+        names |= learned
         for i, (index, swapped) in match.items():
             g, r, f = listed[i], results[index + offset], facts[index + offset]
             b = box.get(g.id) or {"home": [], "away": []}
@@ -125,6 +127,7 @@ def load_facts(folder: Path, results: list[Result],
     out = Matchup(home_cities([(r.home, f.city) for r, f in zip(results, facts)
                                if not r.neutral]),
                   places({f.city for f in facts}))
+    out.espn = names
     out.conference = {t: str(c) for t, c in conference.items() if c}
     return facts, out
 

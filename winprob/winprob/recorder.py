@@ -1,0 +1,327 @@
+"""Records live plays and Kalshi prices. If trader.py is here too (it is kept out
+of this public repository), it also makes paper trades as it goes.
+
+    python -m winprob.recorder            # until stopped; one file per day
+    python -m winprob.recorder --league nba --hours 3   # record only
+
+It never places an order: it has no Kalshi login and no code to send one.
+"""
+import argparse
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+from . import fastcast, feeds, ncaa
+from .model import Bundle
+
+try:
+    from .trader import Trader
+except ImportError:
+    Trader = None
+
+log = logging.getLogger("recorder")
+EARLY = 15 * 60  # start watching a game this long before tip-off
+
+
+class Recorder:
+    def __init__(self, client: httpx.AsyncClient, out: Path, league: str = feeds.MEN,
+                 trader=None):
+        self.client, self.out, self.league, self.trader = client, out, league, trader
+        self.series, self.kalshi_league = feeds.SERIES[league]
+        self.games: dict[str, dict] = {}
+        self.tasks: dict[str, asyncio.Task] = {}
+        self.seen: dict[tuple, list] = {}  # plays by (game, source)
+        self.books: dict[str, tuple] = {}
+        self.markets: list[dict] = []
+        self.milestones: dict[str, dict] = {}  # by Kalshi event
+        self.ncaa: list = []
+        self.errors: dict[str, int] = {}
+        self.push: asyncio.Queue | None = None  # topics to follow on ESPN's push feed
+        self.pushed: dict[str, asyncio.Event] = {}  # by topic
+        self.pause = 0.0  # Kalshi asked us to slow down until then
+
+    # writing
+
+    def emit(self, kind: str, **data) -> None:
+        event = {"t": round(time.time(), 3), "kind": kind, **data}
+        day = datetime.now(ncaa.ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+        with (self.out / f"{self.league}-{day}.jsonl").open("a") as f:
+            f.write(json.dumps(event, separators=(",", ":")) + "\n")
+            if self.trader:
+                try:
+                    orders = self.trader.handle(event)
+                except Exception:
+                    log.exception("trader failed on %s", kind)
+                    return
+                for o in orders:
+                    log.info("%s: buy %s %s x%.0f at %.2f or less, model %.3f (%s, margin %d)",
+                             o.rule, self.games[o.game][o.side]["names"][0], o.side,
+                             o.contracts, o.limit, o.model, o.clock, o.margin)
+
+    def plays(self, game: str, source: str, rows: list, stamps: list) -> None:
+        """Write only what changed since the last look."""
+        old = self.seen.get((game, source), [])
+        keep = 0
+        while keep < min(len(old), len(rows)) and old[keep] == rows[keep]:
+            keep += 1
+        if keep == len(rows) and len(old) == len(rows):
+            return
+        self.seen[game, source] = rows
+        self.emit("plays", game=game, source=source, keep=keep, rows=rows[keep:],
+                  stamps=stamps[keep:])
+
+    # reading
+
+    async def get(self, url: str, params=None) -> dict | None:
+        host = url.split("/")[2]
+        kalshi = url.startswith(feeds.KALSHI)
+        if kalshi and time.time() < self.pause:
+            return None
+        try:
+            r = await self.client.get(url, params=params)
+            if r.status_code == 429 and kalshi:
+                self.pause = time.time() + 1
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            self.errors[host] = self.errors.get(host, 0) + 1
+            if self.errors[host] in (1, 10, 100, 1000):
+                log.warning("%s: %d errors, latest %r", host, self.errors[host], e)
+            return None
+
+    async def every(self, seconds: float, call, *args) -> None:
+        while True:
+            began = time.time()
+            try:
+                if await call(*args) is False:
+                    return
+            except Exception:
+                log.exception("%s failed", call.__name__)
+            await asyncio.sleep(max(0.05, seconds - (time.time() - began)))
+
+    async def follow(self) -> None:
+        """ESPN's push feed. Without it the recorder still checks every 2 seconds."""
+        def handle(topic: str, message: dict) -> None:
+            if topic in self.pushed:
+                self.pushed[topic].set()
+                self.emit("push", topic=topic, message=message)
+        wait = 5
+        while True:
+            self.push, began = asyncio.Queue(), time.time()
+            for topic in self.pushed:
+                self.push.put_nowait(topic)
+            try:
+                await fastcast.listen(self.push, handle)
+            except Exception as e:
+                log.warning("ESPN's push feed: %r; checking every 2 seconds meanwhile", e)
+            wait = 5 if time.time() - began > 60 else min(wait * 2, 600)
+            await asyncio.sleep(wait)
+
+    async def load_kalshi(self) -> None:
+        """Open markets, and Kalshi's ids for its live game data."""
+        markets, cursor = [], ""
+        for _ in range(10):
+            d = await self.get(feeds.KALSHI + "/markets", {
+                "series_ticker": self.series, "status": "open", "limit": 1000,
+                **({"cursor": cursor} if cursor else {})})
+            if d is None:
+                return
+            markets += d["markets"]
+            cursor = d.get("cursor")
+            if not cursor:
+                break
+        self.markets = markets
+        since = datetime.fromtimestamp(time.time() - 6 * 3600, ncaa.ZoneInfo("UTC"))
+        cursor = ""
+        for _ in range(10):
+            d = await self.get(feeds.KALSHI + "/milestones", {
+                "type": "basketball_game", "limit": 500,
+                "minimum_start_date": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                **({"cursor": cursor} if cursor else {})})
+            for m in (d or {}).get("milestones", []):
+                if m["details"].get("league") == self.kalshi_league:
+                    self.milestones[m["details"].get("main_game_event_ticker")] = m
+            cursor = (d or {}).get("cursor")
+            if not cursor:
+                break
+
+    async def load_ncaa(self) -> None:
+        with httpx.Client(timeout=10) as client:
+            self.ncaa = await asyncio.to_thread(ncaa.fetch_scoreboard, client)
+
+    async def scoreboard(self) -> None:
+        d = await self.get(f"{feeds.ESPN}{self.league}/scoreboard",
+                           {"groups": 50, "limit": 300} if "college" in self.league else None)
+        for g in feeds.espn_games(d or {}):
+            known = self.games.get(g["id"])
+            if known is None:
+                if g["state"] == "post" or g["start"] - time.time() > EARLY:
+                    continue
+                self.begin(g)
+            else:
+                known.update(state=g["state"], home=g["home"], away=g["away"])
+                if known["tickers"] is None:
+                    self.link(known)
+                if g["state"] == "post" and not known.get("done"):
+                    known["done"] = time.time()
+
+    def link(self, g: dict) -> None:
+        g["tickers"] = feeds.pair(g, self.markets)
+        if g["tickers"]:
+            m = self.milestones.get(g["tickers"]["home"].rsplit("-", 1)[0])
+            g["milestone"] = m and {"id": m["id"], "home": m["details"].get("home_team_id")}
+            self.emit("link", game=g["id"], tickers=g["tickers"], milestone=g["milestone"])
+
+    def begin(self, g: dict) -> None:
+        espn = self.trader.bundle.matchup.espn if self.trader else {}
+        g |= {"names": [espn.get(g[s]["id"]) for s in ("home", "away")],
+              "tickers": None, "milestone": None}
+        mine = set(g["names"])
+        g["ncaa"] = next((n.id for n in self.ncaa if {n.home, n.away} == mine), None)
+        g["ncaa_swapped"] = any(n.id == g["ncaa"] and n.home != g["names"][0]
+                                for n in self.ncaa)
+        self.games[g["id"]] = g
+        g["topic"] = fastcast.topic(self.league, g["id"])
+        self.pushed[g["topic"]] = asyncio.Event()
+        if self.push:
+            self.push.put_nowait(g["topic"])
+        self.emit("game", game=g)
+        self.link(g)
+        log.info("watching %s at %s, Kalshi %s", g["away"]["names"][0],
+                 g["home"]["names"][0], g["tickers"])
+        for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 1, self.kalshi),
+                                    ("ncaa", 3, self.ncaa_plays)):
+            self.tasks[g["id"] + name] = asyncio.create_task(self.every(seconds, call, g))
+
+    async def espn(self, g: dict) -> bool:
+        try:  # until ESPN pushes a change, or two seconds
+            await asyncio.wait_for(self.pushed[g["topic"]].wait(), 2)
+        except asyncio.TimeoutError:
+            pass
+        self.pushed[g["topic"]].clear()
+        d = await self.get(f"{feeds.ESPN}{self.league}/summary", {"event": g["id"]})
+        if d is None:
+            return True
+        home = g["home"]["id"]
+        starters = feeds.espn_starters(d, home)
+        if len(starters["home"]) == len(starters["away"]) == 5 and not g.get("starters"):
+            g["starters"] = True
+            self.emit("start", game=g["id"], **starters)
+        rows, stamps = feeds.espn_plays(d, home)
+        self.plays(g["id"], "espn", rows, stamps)
+        if g.get("done") and time.time() - g["done"] > 30:
+            if not g.get("settled") and g["home"]["score"] != g["away"]["score"]:
+                g["settled"] = True
+                self.emit("final", game=g["id"], home=g["home"]["score"],
+                          away=g["away"]["score"])
+            return False
+        return True
+
+    async def kalshi(self, g: dict) -> bool:
+        if g["milestone"]:
+            d = await self.get(f"{feeds.KALSHI}/live_data/milestone/"
+                               f"{g['milestone']['id']}/game_stats")
+            if d:
+                self.plays(g["id"], "kalshi",
+                           *feeds.kalshi_plays(d, g["milestone"]["home"]))
+        return not g.get("done")
+
+    async def ncaa_plays(self, g: dict) -> bool:
+        if g["ncaa"] is None:
+            return False
+
+        def fetch():
+            with httpx.Client(timeout=10) as client:
+                return ncaa.fetch_pbp(client, g["ncaa"])
+        if g["state"] == "in":
+            try:
+                rows = ncaa.parse_plays(await asyncio.to_thread(fetch))
+            except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                self.errors["ncaa"] = self.errors.get("ncaa", 0) + 1
+                return True
+            rows = [list(r) for r in rows]
+            if g["ncaa_swapped"]:
+                rows = [[p, c, a, h, None if b is None else not b, x]
+                        for p, c, h, a, b, x in rows]
+            self.plays(g["id"], "ncaa", rows, [None] * len(rows))
+        return not g.get("done")
+
+    async def prices(self) -> None:
+        wanted = {t: (g["id"], side) for g in self.games.values()
+                  if g["tickers"] and not g.get("done")
+                  for side, t in g["tickers"].items()}
+        names = sorted(wanted)
+        for i in range(0, len(names), 100):
+            d = await self.get(feeds.KALSHI + "/markets/orderbooks",
+                               [("tickers", t) for t in names[i:i + 100]])
+            found: dict[str, dict] = {}
+            for b in (d or {}).get("orderbooks", []):
+                if b["ticker"] in wanted:
+                    game, side = wanted[b["ticker"]]
+                    found.setdefault(game, {})[side] = feeds.asks(b)[:10]
+            for game, book in found.items():
+                if len(book) == 2:
+                    old, when = self.books.get(game, (None, 0))
+                    # Repeat an unchanged book now and then, to show it's current.
+                    if book != old or time.time() - when > 3:
+                        self.books[game] = book, time.time()
+                        self.emit("book", game=game, **book)
+
+    async def status(self) -> None:
+        live = [g for g in self.games.values() if g["state"] == "in"]
+        log.info("%d live, %d with Kalshi prices, errors %s", len(live),
+                 sum(bool(g["tickers"]) for g in live), self.errors or "none")
+        if self.trader:
+            log.info("paper trades %s", self.trader.summary())
+
+    async def run(self, hours: float | None) -> None:
+        await asyncio.gather(self.load_kalshi(),
+                             *([self.load_ncaa()] if self.league == feeds.MEN else []),
+                             return_exceptions=True)
+        loops = [(5, self.scoreboard), (1, self.prices), (60, self.status),
+                 (600, self.load_kalshi)]
+        if self.league == feeds.MEN:
+            loops.append((900, self.load_ncaa))
+        work = asyncio.gather(self.follow(), *(self.every(s, call) for s, call in loops))
+        try:
+            await asyncio.wait_for(work, hours and hours * 3600)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            for task in self.tasks.values():
+                task.cancel()
+
+
+async def start(a) -> None:
+    a.out.mkdir(parents=True, exist_ok=True)
+    trader = Trader(Bundle.load(a.models)) if Trader and a.league == feeds.MEN else None
+    limits = httpx.Limits(max_connections=60)
+    async with httpx.AsyncClient(timeout=8, limits=limits) as client:
+        recorder = Recorder(client, a.out, a.league, trader)
+        await recorder.run(a.hours)
+    if trader:
+        print(json.dumps(trader.summary(), indent=1))
+
+
+def main() -> None:
+    args = argparse.ArgumentParser(description=__doc__,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    args.add_argument("--league", choices=list(feeds.SERIES), default=feeds.MEN)
+    args.add_argument("--hours", type=float)
+    args.add_argument("--models", type=Path, default=Path("models"))
+    args.add_argument("--out", type=Path, default=Path("data/live"))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        asyncio.run(start(args.parse_args()))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

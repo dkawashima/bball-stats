@@ -1,12 +1,16 @@
 """Fixtures are made up, shaped like NCAA.com responses."""
+import base64
 import json
+import zlib
 from datetime import date
 
 import numpy as np
 from fastapi.testclient import TestClient
 
-from winprob import dataset, espn, explain, features, ncaa, service, train
+from winprob import (dataset, espn, explain, fastcast, features, feeds, ncaa, recorder,
+                     service, train)
 from winprob.dataset import Result
+from winprob.features import AT, game_states
 from winprob.gamezone import OldGame
 from winprob.lineups import Floor, Lineups, Team
 from winprob.matchup import EXTRAS, Facts, Matchup, walk
@@ -384,3 +388,99 @@ def test_pregame_adjustments_use_only_earlier_games():
     again = Matchup.from_dict(json.loads(json.dumps(m.to_dict())))
     args = ("A", "B", date(2025, 11, 12), False, "", list("FBCDE"), list(b[:5]))
     assert np.allclose(again.extras(*args), m.extras(*args), atol=0.05)
+
+
+def test_live_foul_uses_the_bonus_when_nothing_follows():
+    plays = [[2, f"{10 - i}:00", 40, 40, False, f"Personal foul committed by P{i}."]
+             for i in range(10)]
+    view = Strength().pregame("A", "B", True)
+    shots = AT["shots_coming"]
+    states = game_states(plays, view)
+    assert states[-1][1][shots] == 2  # tenth foul: two shots
+    assert game_states(plays[:3], view)[-1][1][shots] == 0
+
+
+def test_no_input_depends_on_later_plays():
+    """Whatever comes later, the numbers at a play must not move."""
+    rng = np.random.default_rng(0)
+    kinds = ["P{} makes layup", "P{} misses three point jumper", "P{} turnover",
+             "P{} Defensive Rebound.", "P{} Offensive Rebound.",
+             "Personal foul committed by P{}.", "P{} shooting foul (P1 draws the foul)",
+             "P{} makes free throw 1 of 2", "P{} makes free throw", "P{} misses free throw",
+             "Subbing in for Home-P{}", "Subbing out for Home-P{}", "Home 30 second timeout"]
+    plays, score, left = [], [0, 0], 1200
+    for _ in range(300):
+        left = max(1, left - int(rng.integers(0, 8)))
+        text, home = kinds[rng.integers(len(kinds))], bool(rng.integers(2))
+        score[not home] += ("makes" in text) * (1 if "free" in text else 2)
+        plays.append([2, f"{left // 60}:{left % 60:02}", *score, home,
+                      text.format(rng.integers(8))])
+    view = Strength().pregame("A", "B", True)
+    whole = game_states(plays, view, Lineups(Team(), Team()))
+    for i, state in whole:
+        live = game_states(plays[:i + 1], view, Lineups(Team(), Team()))[-1][1]
+        assert np.array_equal(state, live, equal_nan=True), plays[i]
+
+
+def test_pregame_numbers_ignore_later_games():
+    days = [date(2024, 12, 1), date(2025, 11, 5), date(2025, 11, 8), date(2025, 11, 11)]
+    results = [Result(d.year, d, "A", "B", 80, 70, False) for d in days]
+    box = lambda team: [[f"{team}{c}", True, 40.0, 10.0, 1, 2] for c in "abcde"]
+    facts = [Facts(home=box("h"), away=box("w")) for _ in days]
+    def pregame():
+        views, _ = rate(results)
+        return walk(results, facts, views, Matchup())[:2], views[1].expected
+    rows, expected = pregame()
+    for r, f in zip(results[2:], facts[2:]):
+        r.home_score, f.home, f.away = 20, box("x"), box("y")
+    again, expected_again = pregame()
+    assert np.array_equal(rows, again) and expected == expected_again
+
+
+def test_kalshi_plays_extend_espn_plays():
+    espn_rows = [[1, "19:00", 2, 0, True, "Robbie Avila makes layup"]]
+    data = {"pbp": {"periods": [{"period_number": 1, "events": [
+        {"sequence": 9, "event_type": "threepointmade", "attribution": "h", "clock": "18:30",
+         "home_points": 5, "away_points": 0, "wall_clock": 5,
+         "description": "R.Avila makes a three-point shot."},
+        {"sequence": 4, "event_type": "twopointmade", "attribution": "h", "clock": "19:01",
+         "home_points": 2, "away_points": 0, "wall_clock": 1,
+         "description": "R.Avila makes a two-point shot."}]}]}}
+    rows, stamps = feeds.kalshi_plays(data, "h")
+    assert stamps == [1, 5]
+    out = feeds.merged(espn_rows, rows, {"robbieavila", "joesmith"})
+    assert len(out) == 2 and out[1][5].startswith("robbieavila makes a three")
+    assert out[1][:5] == [1, "18:30", 5, 0, True]
+
+
+def test_kalshi_games_pair_by_name_and_day():
+    game = {"start": 1000.0, "home": {"names": ["Michigan State", "Michigan St", ""]},
+            "away": {"names": ["Iowa", "Iowa", ""]}}
+    def market(event, name, when="1970-01-01T01:00:00Z"):
+        return {"event_ticker": event, "ticker": f"{event}-{name}",
+                "yes_sub_title": name, "occurrence_datetime": when}
+    good = [market("E", "Michigan St."), market("E", "Iowa")]
+    assert feeds.pair(game, good) == {"home": "E-Michigan St.", "away": "E-Iowa"}
+    late = [market("F", "Michigan St.", "1970-01-03T01:00:00Z"),
+            market("F", "Iowa", "1970-01-03T01:00:00Z")]
+    assert feeds.pair(game, late) is None
+    assert feeds.asks({"orderbook_fp": {"no_dollars": [["0.3000", "5"], ["0.4000", "7"]]}}
+                      ) == [[0.6, 7.0], [0.7, 5.0]]
+
+
+def test_espn_push_payloads():
+    patch = [{"op": "replace", "path": "/homeScore", "value": 3}]
+    packed = base64.b64encode(zlib.compress(json.dumps(patch).encode())).decode()
+    assert fastcast.unpack(json.dumps({"~c": 1, "pl": packed}))["pl"] == patch
+    assert fastcast.unpack("0") == 0
+
+
+def test_recording_only_keeps_changes_and_replays(tmp_path):
+    r = recorder.Recorder(None, tmp_path)
+    a, b, c = ([1, f"{19 - i}:00", i, 0, True, "x"] for i in range(3))
+    r.plays("g", "espn", [a, b], [1.0, 2.0])
+    r.plays("g", "espn", [a, b], [1.0, 2.0])
+    r.plays("g", "espn", [a, c], [1.0, 3.0])
+    path, = tmp_path.iterdir()
+    events = [json.loads(x) for x in path.read_text().splitlines()]
+    assert [(e["keep"], e["rows"]) for e in events] == [(0, [a, b]), (1, [c])]

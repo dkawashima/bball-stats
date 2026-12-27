@@ -18,25 +18,6 @@ IGNORED = ("subbing", "substitution", "timeout", "time out", "lineup change",
            "starting lineup", "assist by")
 
 
-def awarded(plays: list, i: int) -> tuple[int, bool, str]:
-    """(shots, one-and-one, shooter) where the text doesn't say what kind of foul
-    it was, which is known live. Read it from the first free throw that follows;
-    -1 shots if that isn't numbered. Nothing here reveals whether a shot went in."""
-    for period, clock, _, _, _, text in plays[i + 1:i + 15]:
-        if (period, clock) != plays[i][:2]:
-            break
-        t = text.lower()
-        if "free throw" in t and "technical" not in t:
-            shot, who = COUNTED.search(t), SHOOTER.match(text)
-            name = who[1] if who else ""
-            if "1-and-1" in t:
-                return 2, True, name
-            return (int(shot[2]) if shot else -1), False, name
-        if "foul" in t:
-            break
-    return 0, False, ""
-
-
 class Ball:
     def __init__(self):
         self.side = 0  # who has the ball or is shooting free throws
@@ -46,6 +27,7 @@ class Ball:
         self.after_basket = False
         self.missed = 0  # side that took the last missed shot
         self.scored = (0, None)  # side and clock of the last basket
+        self.fouled = (0, None)  # side and clock of a foul not yet shot for
         self.since, self.limit, self.foul_clock = 0.0, FULL, None
 
     def give(self, side: int, left: float, limit=FULL, after_basket=False) -> None:
@@ -62,7 +44,7 @@ class Ball:
         self.foul_clock = left
 
     def play(self, left: float, side: int, text: str, gained: dict,
-             fouls: int, hint: tuple | None = None) -> None:
+             fouls: int) -> None:
         """left: clock in the period. side: the team that acted. gained: points
         each side just got. fouls: side's team fouls this half, with this one."""
         t = text.lower()
@@ -86,8 +68,13 @@ class Ball:
             made, who = "makes" in t, SHOOTER.match(text)
             if shot:
                 to_come = int(shot[2]) - int(shot[1])
+            elif side == self.side and self.shots:
+                to_come = self.shots - 1
             else:
-                to_come = max(0, self.shots - 1) if side == self.side else 0
+                # Shots for a foul we took for an ordinary one: two, unless the
+                # basket counted.
+                to_come = int(self.fouled == (side, left) != self.scored)
+            self.fouled = (0, None)
             if "1-and-1" in t:
                 to_come = 1 if "1st" in t and made else 0
             elif self.one_and_one and not made:
@@ -105,16 +92,11 @@ class Ball:
         elif "foul" in t:
             if "technical" in t:
                 return
+            self.fouled = (-side, left)
             drawn = DRAWS.search(text)
             shooter = drawn[1] if drawn else ""
             shots, one_and_one = 0, False
-            if hint is not None and hint[0] >= 0:
-                shots, one_and_one, shooter = hint
-            elif hint is not None:
-                shooter = hint[2]
-                shots = 1 if self.scored == (-side, left) else 2
-                one_and_one = shots == 2 and ONE_AND_ONE <= fouls < TWO_SHOTS
-            elif "shooting" in t:
+            if "shooting" in t:
                 shots = 1 if self.scored == (-side, left) else 2
             elif "flagrant" in t or fouls >= TWO_SHOTS:
                 shots = 2

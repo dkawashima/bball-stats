@@ -1,0 +1,162 @@
+"""Public live feeds: plays from ESPN and Kalshi, and Kalshi's order books.
+
+None needs a login, and nothing here can place an order. Every play list comes
+back in the shape features.game_states() takes:
+[period, clock, home score, away score, by the home team, text]
+"""
+import re
+from datetime import datetime
+
+from .espn_text import SKIP, wording
+from .lineups import key
+from .ncaa import clock_seconds
+
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/"
+KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
+SERIES = {"mens-college-basketball": ("KXNCAAMBGAME", "NCAAMB"),
+          "womens-college-basketball": ("KXNCAAWBGAME", "NCAAWB"),
+          "nba": ("KXNBAGAME", "NBA")}
+MEN = "mens-college-basketball"
+
+
+def seconds(stamp: str | None) -> float | None:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else None
+
+
+# ESPN
+
+def espn_games(data: dict) -> list[dict]:
+    games = []
+    for e in data.get("events", []):
+        c = e["competitions"][0]
+        teams = {t["homeAway"]: t for t in c["competitors"]}
+        address = (c.get("venue") or {}).get("address") or {}
+        city, state = address.get("city"), address.get("state")
+        game = {"id": e["id"], "start": seconds(e["date"]),
+                "state": e["status"]["type"]["state"],
+                "neutral": bool(c.get("neutralSite")),
+                "city": f"{city}, {state}" if city and state else ""}
+        for side, t in teams.items():
+            names = t["team"]
+            game[side] = {"id": names["id"], "score": int(t.get("score") or 0),
+                          "names": [names.get(k) or "" for k in (
+                              "location", "shortDisplayName", "displayName")]}
+        if len(teams) == 2:
+            games.append(game)
+    return games
+
+
+def espn_plays(data: dict, home_id: str) -> tuple[list, list]:
+    """(plays, when each was stamped)"""
+    rows, stamps = [], []
+    for p in data.get("plays", []):
+        kind, text = p["type"].get("text", ""), p.get("text") or ""
+        if not text or kind in SKIP:
+            continue
+        team = (p.get("team") or {}).get("id")
+        rows.append([p["period"]["number"], p["clock"]["displayValue"],
+                     p.get("homeScore"), p.get("awayScore"),
+                     None if team is None else team == home_id, wording(kind, text)])
+        stamps.append(seconds(p.get("wallclock")))
+    return rows, stamps
+
+
+def espn_starters(data: dict, home_id: str) -> dict[str, list]:
+    out = {"home": [], "away": []}
+    for side in (data.get("boxscore") or {}).get("players", []):
+        for a in (side.get("statistics") or [{}])[0].get("athletes", []):
+            if a.get("starter"):
+                out["home" if side["team"]["id"] == home_id else "away"].append(
+                    a["athlete"]["displayName"])
+    return out
+
+
+# Kalshi
+
+FOUL = re.compile(r"^(.*?)foul on (.+?)\.?$", re.I)
+
+
+def kalshi_text(kind: str, text: str) -> str:
+    if m := FOUL.match(text):
+        return f"{m[1] or 'Personal '}foul committed by {m[2]}."
+    if "timeout" in kind:
+        return f"{text} (timeout)"
+    return text
+
+
+def kalshi_plays(data: dict, home_id: str) -> tuple[list, list]:
+    events = [(e.get("sequence", 0), p.get("period_number", 1), e)
+              for p in (data.get("pbp") or {}).get("periods", []) for e in p["events"]]
+    rows, stamps = [], []
+    for _, period, e in sorted(events, key=lambda x: x[:2]):
+        kind, team = e.get("event_type", ""), e.get("attribution")
+        if kind in ("startperiod", "endperiod", "officialtimeout") or not e.get("clock"):
+            continue
+        rows.append([period, e["clock"], e.get("home_points"), e.get("away_points"),
+                     team == home_id if team else None,
+                     kalshi_text(kind, e.get("description") or "")])
+        stamps.append(e.get("wall_clock"))
+    return rows, stamps
+
+
+SHORT = re.compile(r"\b([A-Z])\.([A-Z][\w'’.-]+(?: (?:Jr|Sr|II|III|IV|V)\b\.?)?)")
+
+
+def spot(row: list) -> tuple[int, float]:
+    """How far into the game a play is."""
+    return row[0], -(clock_seconds(row[1]) or 0.0)
+
+
+def merged(espn: list, kalshi: list, players=()) -> list:
+    """ESPN's plays, then any that Kalshi has shown and ESPN has not. ESPN has
+    substitutions and full names, so it is the base. The clocks can differ by a
+    second. Kalshi's "J.Smith" becomes the one player in `players` it fits."""
+    end = max(map(spot, espn), default=(0, 0.0))
+    points = max(((r[2] or 0) + (r[3] or 0) for r in espn), default=0)
+    extra = [r for r in kalshi if spot(r) > (end[0], end[1] + 1)
+             or spot(r) >= (end[0], end[1] - 1) and (r[2] or 0) + (r[3] or 0) > points]
+
+    def full(m):
+        fits = [n for n in players if n.startswith(m[1].lower()) and n.endswith(key(m[2]))]
+        return fits[0] if len(fits) == 1 else m[0]
+    return espn + [r[:5] + [SHORT.sub(full, r[5])] for r in extra]
+
+
+def plain(name: str) -> str:
+    name = re.sub(r"^st\.? ", "saint ", name.lower())
+    name = re.sub(r"\bst\b\.?(?=$|\s|')", "state", name)
+    return re.sub(r"[^a-z0-9]", "", name)
+
+
+def pair(game: dict, markets: list[dict]) -> dict | None:
+    """{"home": ticker, "away": ticker} for an ESPN game, from open Kalshi
+    markets. One team's name has to match and the other must not match a
+    different game; the start has to be on the same day."""
+    names = {side: {plain(n) for n in game[side]["names"]} for side in ("home", "away")}
+    events: dict[str, list] = {}
+    for m in markets:
+        events.setdefault(m["event_ticker"], []).append(m)
+    found = []
+    for two in events.values():
+        if len(two) != 2:
+            continue
+        start = seconds(two[0].get("occurrence_datetime")
+                        or two[0].get("expected_expiration_time"))
+        if start is None or abs(start - game["start"]) > 6 * 3600:
+            continue
+        label = [plain(m.get("yes_sub_title") or m.get("no_sub_title") or "") for m in two]
+        for a, b in ((0, 1), (1, 0)):
+            hits = (label[a] in names["home"]) + (label[b] in names["away"])
+            if hits:
+                found.append((hits, two[a]["ticker"], two[b]["ticker"]))
+    found.sort(reverse=True)
+    if not found or (len(found) > 1 and found[0][0] == found[1][0]):
+        return None  # unknown or ambiguous: don't trade it
+    return {"home": found[0][1], "away": found[0][2]}
+
+
+def asks(book: dict) -> list[list[float]]:
+    """[[price, contracts]] to buy Yes, cheapest first. A bid for No at 40c is
+    an offer to sell Yes at 60c."""
+    levels = (book.get("orderbook_fp") or {}).get("no_dollars") or []
+    return sorted([round(1 - float(p), 4), float(n)] for p, n in levels)

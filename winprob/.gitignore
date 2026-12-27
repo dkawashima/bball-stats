@@ -7,3 +7,7 @@ __pycache__/
 .terraform/
 *.tfstate*
 *.tfvars
+# trading rules: this repository is public
+winprob/trader.py
+winprob/simulate.py
+tests/test_trader.py

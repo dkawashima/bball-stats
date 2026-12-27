@@ -5,22 +5,17 @@ https://github.com/sportsdataverse/sportsdataverse-data/releases. Their seasons
 are named by the year they end in; here, as everywhere, by the year they start.
 Teams are identified by ESPN's id until dataset.py learns their NCAA.com names.
 """
-import re
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
+from .espn_text import SKIP, wording
 from .gamezone import OldGame
 from .lineups import production
 
 FIRST = 2015  # first season with the 30-second shot clock
-FOUL_ON = re.compile(r"^(Technical )?Foul on (.+?)\.?$", re.I)
-SUB = re.compile(r"^(.+?) subbing (in|out) for (.+)$")
-MADE, MISSED = re.compile(r"\bmade "), re.compile(r"\bmissed ")
-SKIP = ("Block Shot", "Dead Ball Rebound", "End Period", "End Game",
-        "OfficialTVTimeOut")
 BOX = ["points", "field_goals_attempted", "field_goals_made",
        "free_throws_attempted", "free_throws_made", "offensive_rebounds",
        "rebounds", "assists", "steals", "blocks", "turnovers", "fouls"]
@@ -29,21 +24,6 @@ BOX = ["points", "field_goals_attempted", "field_goals_made",
 def table(folder: Path, kind: str, season: int, columns: list) -> dict:
     return pq.read_table(Path(folder) / f"{kind}_{season + 1}.parquet",
                          columns=columns).to_pydict()
-
-
-def wording(kind: str, text: str) -> str:
-    """The wording used by the other sources."""
-    text = text.replace("\n", " ").strip()
-    if m := FOUL_ON.match(text):
-        return f"{m[1] or 'Personal '}foul committed by {m[2]}."
-    if m := SUB.match(text):
-        return f"Subbing {m[2]} for {m[3]}-{m[1]}"
-    if "TimeOut" in kind:
-        return f"{text} (timeout)"
-    if kind == "Steal":
-        return f"{text.removesuffix('.').removesuffix(' Steal')} steals"
-    text = MADE.sub("makes ", MISSED.sub("misses ", text))  # some have no name
-    return text.replace(" Free Throw", " free throw")
 
 
 def schedule(folder: Path, season: int) -> list[OldGame]:

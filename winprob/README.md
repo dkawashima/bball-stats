@@ -18,6 +18,9 @@ after every play of each men's Division I game.
 | `winprob/model.py` | The set of LightGBM models |
 | `winprob/train.py` | Trains, tests and saves the model |
 | `winprob/service.py` | Poller and API: `/games`, `/games/{id}`, `/health` |
+| `winprob/feeds.py` | Live plays from ESPN and Kalshi, and Kalshi's order books |
+| `winprob/fastcast.py` | ESPN's push feed (WebSocket) |
+| `winprob/recorder.py` | Records live plays and prices |
 | `infra/`, `deploy.sh` | AWS: ECR and one Fargate task |
 
 ## Run locally
@@ -57,21 +60,34 @@ The inputs are listed at the top of `features.py`. Test results for the shipped
 model are in `models/model.json`. Training and tests use only games between two
 Division I teams. Ratings use every result.
 
+## Record live games
+
+    python -m winprob.fastcast      # can this machine reach ESPN's push feed?
+    python -m winprob.recorder      # writes data/live/<league>-<date>.jsonl
+
+It has no Kalshi login and cannot place an order. The paper-trading rules and the
+simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
+
 ## Train
 
     git clone --depth 1 https://github.com/JackLich10/gamezoneR-data ../../gamezoneR-data
     for kind in plays cities boxes; do
       python -m winprob.download $kind 2021 2022 2023 2024 2025 2026
     done
-    python -m winprob.train --first 2021 --last 2025 --old ../../gamezoneR-data
+    python -m winprob.train --first 2015 --last 2025 --old ../../gamezoneR-data \
+      --espn ../../espn
 
-A season is named by the year it starts in. The downloads take a few hours the
-first time and are cached in `data/`. NCAA has little play-by-play for 2021-22
-to 2023-24, so those seasons mostly use gamezoneR-data, which leans toward
-bigger programs. The number of trees is chosen by cross-validation on seasons
-before the last; the last season is only used as the test. The shipped model is
-then refit on every season. Rerun during the season to refresh team ratings and
-player usage.
+A season is named by the year it starts in. `--espn` is a folder with the season
+files `play_by_play_`, `player_box_` and `mbb_schedule_<year>.parquet`
+from [sportsdataverse](https://github.com/sportsdataverse/sportsdataverse-data/releases),
+which name a season by the year it ends in. The downloads take a few hours the
+first time and are cached in `data/`. Training needs about 12 GB of memory. The
+number of trees is chosen by cross-validation on seasons before the last; the last
+season is only used as the test. The shipped model is then refit on every season.
+Rerun during the season to refresh team ratings and player usage.
+
+No input may use anything that happened later. Two tests hold that:
+`test_no_input_depends_on_later_plays` and `test_pregame_numbers_ignore_later_games`.
 
 ## Deploy to AWS
 

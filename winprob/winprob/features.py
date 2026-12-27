@@ -8,7 +8,7 @@ import numpy as np
 from . import ncaa
 from .lineups import AVERAGE_FT, Floor, Lineups, key
 from .playtext import standardize
-from .possession import Ball, awarded
+from .possession import Ball
 from .strength import Pregame
 
 REGULATION = 40 * 60
@@ -151,8 +151,7 @@ def game_states(plays: list, pre: Pregame,
         now = ncaa.clock_seconds(clock)
         loose = ball.missed if not ball.side and not ball.shots else 0
         tally.play((period, clock), side, text, loose)
-        ball.play(now, side, text, gained, fouls.get(side, 0),
-                  awarded(plays, i) if "foul committed by" in t else None)
+        ball.play(now, side, text, gained, fouls.get(side, 0))
         shooter_pct, points_coming = math.nan, 0.0
         if ball.shots:
             team = teams[ball.side]

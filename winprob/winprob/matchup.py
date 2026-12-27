@@ -51,6 +51,7 @@ class Matchup:
         self.cities: dict[str, str] = cities or {}  # each team's home city
         self.places: dict[str, tuple] = places or {}  # city to (lat, lon)
         self.conference: dict[str, str] = {}
+        self.espn: dict[str, str] = {}  # ESPN's team id to the name used here
         # Rating margin, home court, then EXTRAS.
         self.weights = [1.0, 3.3] + [0.0] * len(EXTRAS)
         self.edge = defaultdict(lambda: [0.0, 0])  # home results beyond expected
@@ -68,10 +69,10 @@ class Matchup:
         self.last_day: dict[str, date] = {}
         self.starts = defaultdict(dict)  # {team: {player: game numbers started}}
 
-    def _team(self, team: str, day: date, starters: list, roster: set) -> list:
+    def _team(self, team: str, day: date, starters: list) -> list:
         fade = math.exp(-self.games[team] / NEW_TEAM_GAMES)
         before = self.last_season.get(team, {})
-        roster = roster or set(self.players[team])
+        roster = set(self.players[team])  # everyone who has played so far
         returning = brought = 0.0
         if before and roster:
             total = sum(p[0] for p in before.values())
@@ -93,10 +94,10 @@ class Matchup:
         return [returning, brought, out, float(rest <= 1)]
 
     def extras(self, home: str, away: str, day: date, neutral: bool, city: str = "",
-               home_starters=(), away_starters=(), rosters=(None, None),
+               home_starters=(), away_starters=(),
                conference: bool | None = None) -> list[float]:
-        h = self._team(home, day, home_starters, rosters[0])
-        a = self._team(away, day, away_starters, rosters[1])
+        h = self._team(home, day, home_starters)
+        a = self._team(away, day, away_starters)
         record = 0.0
         if not neutral:
             for k in (home, "at " + away):
@@ -140,7 +141,8 @@ class Matchup:
         short = lambda d: {t: {n: [round(v[0]), round(v[1], 1)] for n, v in p.items()}
                            for t, p in d.items()}
         return {"cities": self.cities, "places": self.places,
-                "conference": self.conference, "weights": self.weights, "season": self.season,
+                "conference": self.conference, "espn": self.espn,
+                "weights": self.weights, "season": self.season,
                 "edge": {k: [round(v[0], 1), v[1]] for k, v in self.edge.items()},
                 "last_season": short(self.last_season), "players": short(self.players),
                 "games": self.games, "starts": self.starts,
@@ -150,7 +152,7 @@ class Matchup:
     def from_dict(cls, d: dict) -> "Matchup":
         m = cls(d["cities"], d["places"])
         m.conference, m.season, m.last_season = d["conference"], d["season"], d["last_season"]
-        m.weights = d["weights"]
+        m.weights, m.espn = d["weights"], d.get("espn", {})
         m.moved = {n: v for p in m.last_season.values() for n, v in p.items()}
         m.edge.update(d["edge"])
         m.players.update(d["players"])
@@ -163,21 +165,13 @@ class Matchup:
 def walk(results: list, facts: list, views: list, matchup: Matchup) -> np.ndarray:
     """One row per result: rating margin, home court, then EXTRAS. Uses only
     what was known before each game, and leaves `matchup` ready for the next."""
-    opening = defaultdict(set)  # rosters are public before the season starts
-    seen = Counter()
-    for r, f in zip(results, facts):
-        for team, box in ((r.home, f.home), (r.away, f.away)):
-            seen[r.season, team] += bool(box)
-            if seen[r.season, team] <= 3:
-                opening[r.season, team] |= {key(p[0]) for p in box}
     rows = []
     for r, f, v in zip(results, facts, views):
         if r.season != matchup.season:
             matchup.new_season(r.season)
         starters = [[p[0] for p in box if p[1]] for box in (f.home, f.away)]
-        rosters = [opening[r.season, t] for t in (r.home, r.away)]
         rows.append([v.expected - v.edge, float(not r.neutral)] + matchup.extras(
-            r.home, r.away, r.day, r.neutral, f.city, *starters, rosters, f.conference))
+            r.home, r.away, r.day, r.neutral, f.city, *starters, f.conference))
         matchup.record(r.home, r.away, r.day, r.neutral, f,
                        r.home_score - r.away_score - v.expected)
     return np.array(rows)
