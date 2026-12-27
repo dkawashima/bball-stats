@@ -174,7 +174,7 @@ def main() -> None:
         matchup.adjust(view, row[2:])
         view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
         if f.line is not None:
-            view.expected = f.line
+            view.use_line(f.line)
 
     games, players = dataset.load_games(results, ids, a.cache, a.old)
     have = {g.result for g in games}

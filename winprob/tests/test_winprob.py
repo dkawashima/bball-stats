@@ -525,3 +525,31 @@ def test_recorder_keeps_the_price_from_before_the_first_play(tmp_path):
     game["market"] = 12.0, time.time()
     r.plays("1", "espn", [[1, "19:40", 2, 0, True, "A makes layup"]], [0])
     assert game["line"] == 6.5
+
+
+def test_line_and_our_rating_are_both_inputs():
+    view = Pregame(3.0, 145.0, 0.6, True)
+    at = lambda v: game_states([[1, "20:00", 0, 0, None, ""]], v)[0][1]
+    assert at(view)[AT["has_line"]] == at(view)[AT["line_minus_rating"]] == 0
+    view.use_line(5.0)
+    view.use_line(4.0)  # a newer line; our own number stays 3
+    assert at(view)[AT["has_line"]] == 1 and at(view)[AT["line_minus_rating"]] == 1
+    x = np.array([at(view)])
+    swapped = np.array([at(view.swap())])
+    for n in ("expected_margin", "line_minus_rating", "prior_z"):
+        assert abs(swapped[0, AT[n]] - features.flip(x)[0, AT[n]]) < 1e-9
+
+
+def test_a_flagrant_foul_brings_shots_and_the_ball():
+    from winprob.possession import Ball
+    for kind, after in (("Flagrant", 1), ("Shooting", -1)):
+        ball = Ball()
+        ball.play(300, -1, f"{kind} foul committed by B.", {1: 0, -1: 0}, 3)
+        assert (ball.side, ball.shots) == (1, 2)
+        ball.play(300, 1, "A makes free throw 1 of 2", {1: 1, -1: 0}, 0)
+        ball.play(300, 1, "A makes free throw 2 of 2", {1: 1, -1: 0}, 0)
+        assert (ball.side, ball.shots) == (after, 0)
+    ball = Ball()  # the way NCAA.com lists it: only the score moves
+    ball.play(300, -1, "Flagrant foul committed by B.", {1: 0, -1: 0}, 3)
+    ball.play(290, 1, "A makes layup", {1: 2, -1: 0}, 0)
+    assert ball.side == -1

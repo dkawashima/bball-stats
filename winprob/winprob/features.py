@@ -26,7 +26,7 @@ INPUTS = [
     ("home_regulars", 1, 0), ("away_regulars", 1, 0), ("lineup_edge", -1, 0),
     ("three_luck", -1, 0), ("turnover_edge", -1, 0), ("rebound_edge", -1, 0),
     ("foul_trouble", -1, 0), ("floor_ft", -1, 0), ("tired", -1, 0), ("season_day", 1, 0),
-    ("prior_z", -1, 1),
+    ("prior_z", -1, 1), ("has_line", 1, 0), ("line_minus_rating", -1, 0),
 ]
 NAMES = [n for n, _, _ in INPUTS]
 SIGNS = np.array([s for _, s, _ in INPUTS], float)
@@ -183,6 +183,8 @@ def game_states(plays: list, pre: Pregame,
             float(pre.day),
             float(prior_z(margin, left, pre.expected, pre.total, ball.side,
                           points_coming)),
+            float(pre.rating is not None),
+            0.0 if pre.rating is None else pre.expected - pre.rating,
         ]))
     return states
 

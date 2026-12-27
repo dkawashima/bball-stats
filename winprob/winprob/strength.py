@@ -45,12 +45,21 @@ class Pregame:
     neutral: bool
     edge: float = 0.0  # home court included in expected, before any swap
     day: int = 75  # days since November 1
+    rating: float | None = None  # our own margin, when expected is a betting line or price
 
     def swap(self) -> "Pregame":
         """The same matchup when a source lists the teams the other way round,
         which happens on neutral courts: no home court for either."""
-        return Pregame(-(self.expected - self.edge), self.total, self.doubt, True,
-                       day=self.day)
+        lined = self.rating is not None  # a line has no separate home court part
+        return Pregame(-self.expected if lined else self.edge - self.expected, self.total, self.doubt, True,
+                       day=self.day,
+                       rating=self.edge - self.rating if lined else None)
+
+    def use_line(self, line: float) -> None:
+        """Take the market's view, and remember how far ours was from it."""
+        if self.rating is None:
+            self.rating = self.expected
+        self.expected = line
 
 
 class Strength:

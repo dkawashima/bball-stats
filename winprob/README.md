@@ -50,7 +50,8 @@ model uses its own ratings from past results.
 1. **Before the game**, a ridge regression on final scores rates every team,
    using only earlier days. The rating gap plus home court (none on neutral
    courts) is the expected margin. Where there is a closing betting line, the
-   line is used instead.
+   line is used instead, and the model also sees how far it is from our own number.
+   Live, Kalshi's price at tip-off takes the line's place.
 2. **At every play**, a random-walk formula turns margin, time left and expected
    margin into a starting probability.
 3. **Five LightGBM models** correct that starting point and are averaged. Every
@@ -66,6 +67,7 @@ Division I teams. Ratings use every result.
     python -m winprob.fastcast      # can this machine reach ESPN's push feed?
     python -m winprob.recorder      # writes data/live/<league>-<date>.jsonl
 
+Plays come from ESPN, NCAA.com and Kalshi; whichever shows a play first counts.
 It has no Kalshi login and cannot place an order. The paper-trading rules and the
 simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
 

@@ -24,6 +24,7 @@ class Ball:
         self.shots = 0  # free throws still to come
         self.one_and_one = False  # the second shot needs the first to go in
         self.shooter = ""
+        self.keeps_ball = False  # after a flagrant foul: free throws, then the ball
         self.after_basket = False
         self.missed = 0  # side that took the last missed shot
         self.scored = (0, None)  # side and clock of the last basket
@@ -36,12 +37,21 @@ class Ball:
             self.since, self.limit = left, limit
             self.after_basket = after_basket
         self.side, self.shots, self.one_and_one = side, 0, False
+        self.keeps_ball = False
 
-    def award(self, side, shots, one_and_one, shooter, left) -> None:
+    def award(self, side, shots, one_and_one, shooter, left, keeps_ball=False) -> None:
         self.give(side, left)
+        self.keeps_ball = keeps_ball
         self.shots, self.one_and_one, self.shooter = shots, one_and_one, shooter
         self.after_basket = False
         self.foul_clock = left
+
+    def after_last(self, side: int, left: float) -> None:
+        """The last free throw went in."""
+        if self.keeps_ball:
+            self.give(side, left)
+        else:
+            self.give(-side, left, after_basket=True)
 
     def play(self, left: float, side: int, text: str, gained: dict,
              fouls: int) -> None:
@@ -55,7 +65,7 @@ class Ball:
                 self.one_and_one = False
                 if not self.shots:
                     self.shots = 1  # so give() starts a new possession
-                    self.give(-self.side, left, after_basket=True)
+                    self.after_last(self.side, left)
             elif left < self.foul_clock:
                 self.shots = self.side = 0  # play went on; the rest is unknown
         if not side or any(w in t for w in IGNORED):
@@ -81,9 +91,10 @@ class Ball:
                 to_come = 0
             self.shots = max(self.shots, 1)
             if to_come:
-                self.award(side, to_come, False, who[1] if who else "", left)
-            elif made:
-                self.give(-side, left, after_basket=True)
+                self.award(side, to_come, False, who[1] if who else "", left,
+                           self.keeps_ball)
+            elif made or self.keeps_ball:
+                self.after_last(side, left)
             else:
                 self.give(0, left)
                 self.missed = side
@@ -103,7 +114,7 @@ class Ball:
             elif fouls >= ONE_AND_ONE:
                 shots, one_and_one = 2, True
             if shots:
-                self.award(-side, shots, one_and_one, shooter, left)
+                self.award(-side, shots, one_and_one, shooter, left, "flagrant" in t)
             elif self.side == -side:
                 if self.clock(left) < SHORT:
                     self.since, self.limit = left, SHORT

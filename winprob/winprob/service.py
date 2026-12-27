@@ -53,7 +53,7 @@ class Tracker:
             g.home, g.away, day, view.expected)
         listed, line = self.lines.get(frozenset((g.home, g.away)), (None, None))
         if listed:
-            view.expected = line if listed == g.home else -line
+            view.use_line(line if listed == g.home else -line)
         return view
 
     def starters(self, g: ncaa.Game) -> dict[str, list]:

@@ -28,7 +28,8 @@ class Model:
         base = self.slope * x[:, AT["prior_z"]]
         if not self.boosters:
             return sigmoid(base)
-        return np.mean([sigmoid(base + b.predict(x, raw_score=True))
+        # New inputs go at the end, so a model trained before them still works.
+        return np.mean([sigmoid(base + b.predict(x[:, :b.num_feature()], raw_score=True))
                         for b in self.boosters], axis=0)
 
     def predict(self, states: list | np.ndarray) -> np.ndarray:
