@@ -238,7 +238,7 @@ class Recorder:
                  g["home"]["names"][0], g["tickers"])
         if g["line"] is None and g["state"] != "pre":
             self.tasks[g["id"] + "line"] = asyncio.create_task(self.every(9, self.late_line, g))
-        for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 3, self.kalshi),
+        for name, seconds, call in (("espn", 0, self.espn), ("kalshi", 1.5, self.kalshi),
                                     ("ncaa", 3, self.ncaa_plays)):
             self.tasks[g["id"] + name] = asyncio.create_task(self.every(seconds, call, g))
 
@@ -269,7 +269,7 @@ class Recorder:
         return True
 
     async def kalshi(self, g: dict) -> bool:
-        if g["milestone"]:
+        if g["milestone"] and g["state"] == "in":
             d = await self.get(f"{feeds.KALSHI}/live_data/milestone/"
                                f"{g['milestone']['id']}/game_stats")
             if d:
