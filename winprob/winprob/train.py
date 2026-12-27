@@ -4,33 +4,30 @@
 """
 import argparse
 import json
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import numpy as np
 
-from . import espn
-from .model import Model, features
+from . import ncaa
+from .model import REGULATION, Model, features
 
 
-def game_rows(summary: dict, spread: float | None) -> list[tuple[list[float], int]]:
+def game_rows(pbp: dict, game: ncaa.Game) -> list[tuple[list[float], int]]:
     """One (features, home_won) row per play."""
-    plays = summary.get("plays") or []
-    if not plays:
+    plays = ncaa.parse_plays(pbp)
+    final = game.home_score - game.away_score
+    # Skip canceled games and play-by-play that stops short of the final score.
+    if not plays or final == 0 or plays[-1][2:] != (game.home_score, game.away_score):
         return []
-    final = plays[-1]["homeScore"] - plays[-1]["awayScore"]
-    if final == 0:
-        return []  # incomplete feed
-    if spread is None:
-        lines = summary.get("pickcenter") or [{}]
-        spread = lines[0].get("spread", 0.0)
-    return [
-        (features(p["homeScore"] - p["awayScore"],
-                  espn.seconds_left(p["period"]["number"], p["clock"]["displayValue"]),
-                  spread), int(final > 0))
-        for p in plays
-    ]
+    rows = []
+    for period, clock, home, away in plays:
+        left = ncaa.period_seconds_left(period, clock)
+        if left is not None:
+            rows.append((features(home - away, left), int(final > 0)))
+    return rows
 
 
 def fit(x: np.ndarray, y: np.ndarray, l2: float = 1e-3, steps: int = 50) -> np.ndarray:
@@ -49,7 +46,8 @@ def fit(x: np.ndarray, y: np.ndarray, l2: float = 1e-3, steps: int = 50) -> np.n
 
 def log_loss(model: Model, x: np.ndarray, y: np.ndarray) -> float:
     if model.weights is None:  # prior: features already carry margin and spread
-        p = np.array([model.predict(r[1], 2400, -r[2]) for r in x])
+        # features[2] is sqrt(fraction left), so this recovers margin and time
+        p = np.array([model.predict(r[1] * r[2], r[2] ** 2 * REGULATION) for r in x])
     else:
         p = 1 / (1 + np.exp(-np.clip(x @ np.array(model.weights), -35, 35)))
     p = np.clip(p, 1e-9, 1 - 1e-9)
@@ -63,13 +61,18 @@ def backfill(start: date, end: date, cache: Path) -> list[list]:
     with httpx.Client(timeout=30) as client:
         day = start
         while day <= end:
-            for g in espn.fetch_scoreboard(client, day.strftime("%Y%m%d")):
+            for g in ncaa.fetch_scoreboard(client, day):
                 if g.state != "post":
                     continue
                 path = cache / f"{g.id}.json"
                 if not path.exists():
-                    path.write_text(json.dumps(espn.fetch_summary(client, g.id)))
-                rows = game_rows(json.loads(path.read_text()), g.spread)
+                    try:
+                        path.write_text(json.dumps(ncaa.fetch_pbp(client, g.id)))
+                    except (httpx.HTTPError, RuntimeError) as error:
+                        print("skipping", g.id, error)
+                        continue
+                    time.sleep(0.2)  # go easy on NCAA's servers
+                rows = game_rows(json.loads(path.read_text()), g)
                 if rows:
                     games.append(rows)
             print(day, len(games), "games")

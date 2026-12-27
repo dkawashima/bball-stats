@@ -9,7 +9,7 @@ from dataclasses import asdict
 import httpx
 from fastapi import FastAPI, HTTPException
 
-from . import espn
+from . import ncaa
 from .model import Model
 
 log = logging.getLogger("winprob")
@@ -20,28 +20,25 @@ class Tracker:
     def __init__(self, model: Model):
         self.model = model
         self.games: dict[str, dict] = {}
-        self.spreads: dict[str, float] = {}
         self.last_success: float | None = None
 
-    def update(self, games: list[espn.Game]) -> None:
+    def update(self, games: list[ncaa.Game]) -> None:
         current = {}
         for g in games:
-            # The feed can drop the line after tip-off, so remember it.
-            if g.spread is not None:
-                self.spreads.setdefault(g.id, g.spread)
-            spread = self.spreads.get(g.id, 0.0)
-            previous = self.games.get(g.id, {}).get("history", [])
-            row = asdict(g) | {"spread": spread, "history": previous,
-                               "home_win_prob": None}
+            history = self.games.get(g.id, {}).get("history", [])
+            row = asdict(g) | {"history": history, "home_win_prob": None}
             # A "post" game with a level score was postponed or canceled.
-            if not (g.state == "post" and g.home_score == g.away_score):
-                left = espn.seconds_left(g.period, g.clock)
-                p = self.model.predict(g.home_score - g.away_score, left, spread,
-                                       final=g.state == "post")
-                row["home_win_prob"] = round(p, 4)
-                point = [g.period, g.clock, g.home_score, g.away_score, round(p, 4)]
-                if g.state == "in" and (not previous or previous[-1] != point):
-                    previous.append(point)
+            postponed = g.state == "post" and g.home_score == g.away_score
+            if g.seconds_left is None:
+                log.warning("unreadable clock: %r %r", g.period, g.clock)
+            elif not postponed:
+                p = round(self.model.predict(g.home_score - g.away_score,
+                                             g.seconds_left,
+                                             final=g.state == "post"), 4)
+                row["home_win_prob"] = p
+                point = [g.period, g.clock, g.home_score, g.away_score, p]
+                if g.state == "in" and (not history or history[-1] != point):
+                    history.append(point)
             current[g.id] = row
         self.games = current
 
@@ -49,7 +46,7 @@ class Tracker:
         with httpx.Client(timeout=10) as client:
             while True:
                 try:
-                    self.update(await asyncio.to_thread(espn.fetch_scoreboard, client))
+                    self.update(await asyncio.to_thread(ncaa.fetch_scoreboard, client))
                     self.last_success = time.time()
                 except Exception:
                     log.exception("poll failed")

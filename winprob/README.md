@@ -1,12 +1,12 @@
 # Real-time college basketball win probability
 
-A service that polls ESPN's scoreboard every 20 s and serves a home-team win
+A service that polls NCAA.com's scoreboard every 20 s and serves a home-team win
 probability for each men's Division I game.
 
 | File | What it does |
 |---|---|
-| `winprob/espn.py` | The data feed (undocumented API; replace here if it breaks) |
-| `winprob/model.py` | Score, clock and spread to probability |
+| `winprob/ncaa.py` | NCAA.com data feed (undocumented; fix here if it breaks) |
+| `winprob/model.py` | Score, clock and home court to probability |
 | `winprob/train.py` | Backfills past games and fits a logistic regression |
 | `winprob/service.py` | Poller and API: `/games`, `/games/{id}`, `/health` |
 | `infra/`, `deploy.sh` | AWS: ECR and one Fargate task |
@@ -37,6 +37,10 @@ Terraform state is stored locally in `infra/`.
 
 ## Not done yet
 
+- **Team strength is ignored.** Every game starts at the same home-team
+  probability. Ratings built from past results would fix this.
+- Live period and clock text has not been checked against a game in progress.
+- Neutral-site games still get the home-court edge.
 - Possession, fouls and timeouts are not model inputs.
 - History is in memory and is lost on restart.
 - No alerting if the feed stops; check `seconds_since_poll` on `/health`.
