@@ -49,6 +49,7 @@ class Tracker:
         view.day = season_day(day)
         m.adjust(view, m.extras(g.home, g.away, day, neutral, city,
                                 *self.starters(g).values()))
+        view.available = m.available(g.home, g.away, *self.starters(g).values())
         view.expected = self.ratings.expected_margin(
             g.home, g.away, day, view.expected)
         listed, line = self.lines.get(frozenset((g.home, g.away)), (None, None))

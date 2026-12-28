@@ -709,3 +709,31 @@ def test_the_stream_feeds_the_recorder_and_drops_books_it_cannot_trust(tmp_path,
     prices, trades = [json.loads(line) for line in path.open()]
     assert prices["home"] == [[0.59, 7], [0.6, 20]] and prices["away"] == [[0.42, 20]]
     assert trades["rows"] == [["home", 0.44, 5.5, "no", now / 1000]]
+
+
+def test_a_missing_star_lowers_his_team_and_a_line_keeps_part_of_it():
+    from winprob.strength import MISSING, Pregame
+    names = ["Star", "Two", "Three", "Four", "Five", "Six", "Seven"]
+    made = [22, 8, 8, 8, 8, 3, 3]
+    box = lambda out=(): [[n, i < 5, 30.0 if i < 5 else 15.0, made[i], 0, 0]
+                          for i, n in enumerate(names) if n not in out]
+    m = Matchup()
+    m.new_season(2025)
+    for day in range(1, 7):
+        for home, away in (("A", "B"),):
+            m.record(home, away, date(2025, 12, day), True, Facts(box(), box()), 0.0)
+    five, without = names[:5], names[1:6]
+    assert m.available("A", "B", five, five) == 0
+    out = m.available("A", "B", without, five)
+    assert out < -3 and m.available("A", "B", five, without) == -out
+    assert m.available("A", "B") == 0  # starters not announced yet
+    # Once he has missed a game he counts as fully out, and coming back adds.
+    m.record("A", "B", date(2025, 12, 8), True, Facts(box(["Star"]), box()), 0.0)
+    assert m.available("A", "B", without, five) < out
+    assert m.available("A", "B", five, five) > 0
+    again = Matchup.from_dict(json.loads(json.dumps(m.to_dict())))
+    assert again.available("A", "B", without, five) == m.available("A", "B", without, five)
+    view = Pregame(2.0, 145.0, 0.3, True, available=out)
+    view.use_line(4.0)
+    assert view.expected == 4.0 + MISSING * out and view.rating == 2.0
+    assert view.swap().expected == -view.expected

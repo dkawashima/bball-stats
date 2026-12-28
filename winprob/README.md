@@ -45,6 +45,10 @@ are git-ignored but are copied into the Docker image. For live games, add a
 fresh snapshot and redeploy. Without these files, the
 model uses its own ratings from past results.
 
+When a regular is out or back, `matchup.available()` compares tonight's starters with
+the lineup behind the team's results so far. Closing lines leave out a small part of what
+a missing star is worth, so `use_line()` adds it (`MISSING` in `strength.py`).
+
 ## How the model works
 
 1. **Before the game**, a ridge regression on final scores rates every team,

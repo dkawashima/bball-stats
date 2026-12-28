@@ -17,6 +17,8 @@ EXTRAS = ["returning", "roster", "starters_out", "home_record", "travel",
           "conference", "back_to_back"]
 NEW_TEAM_GAMES = 8  # roster news fades as this season's results come in
 REGULAR_MINUTES = 18
+# Production a minute of a newcomer to the box score, and the minutes it counts for.
+TYPICAL, STEADY = 0.25, 80
 
 
 @dataclass
@@ -69,6 +71,41 @@ class Matchup:
         self.games = Counter()
         self.last_day: dict[str, date] = {}
         self.starts = defaultdict(dict)  # {team: {player: game numbers started}}
+        self.played = defaultdict(dict)  # {team: {player: game numbers played}}
+
+    def _available(self, team: str, starters) -> float:
+        """How much tonight's likely lineup is worth against the one behind the
+        team's results so far, in production a game above its own bench. Below
+        zero when a star is newly out, above when one is back."""
+        games, players = self.games[team], self.players[team]
+        tonight = {key(n) for n in starters}
+        if games < 4 or len(tonight) != 5 or len(tonight & set(players)) < 3:
+            return 0.0
+        rate = {n: (made + TYPICAL * STEADY) / (minutes + STEADY)
+                for n, (minutes, made) in players.items()}
+        bench = sorted(players, key=lambda n: -players[n][0])[5:9]
+        spare = (sum(rate[n] * (players[n][0] + 1) for n in bench)
+                 / sum(players[n][0] + 1 for n in bench)) if bench else TYPICAL
+        total = 0.0
+        for n, (minutes, _) in players.items():
+            seen = self.played[team].get(n, [])
+            if len(seen) < 3 or minutes < 10 * len(seen):
+                continue
+            missed = games - 1 - seen[-1]  # in a row, up to now
+            if missed > 12 and n not in tonight:
+                continue  # gone long enough for the rating to know
+            if n in tonight:
+                plays = 1.0
+            elif missed:
+                plays = 0.0
+            else:  # a usual starter who isn't starting is mostly out
+                usual = len(self.starts[team].get(n, [])) > 0.6 * len(seen)
+                plays = 0.35 if usual else 1.0
+            total += (rate[n] - spare) * minutes / len(seen) * (plays - len(seen) / games)
+        return total
+
+    def available(self, home: str, away: str, home_starters=(), away_starters=()) -> float:
+        return self._available(home, home_starters) - self._available(away, away_starters)
 
     def _team(self, team: str, day: date, starters: list) -> list:
         fade = math.exp(-self.games[team] / NEW_TEAM_GAMES)
@@ -133,6 +170,7 @@ class Matchup:
                 p = self.players[team].setdefault(key(name), [0.0, 0.0])
                 p[0] += minutes
                 p[1] += production
+                self.played[team].setdefault(key(name), []).append(self.games[team])
                 if starter:
                     self.starts[team].setdefault(key(name), []).append(self.games[team])
             self.games[team] += 1
@@ -146,7 +184,7 @@ class Matchup:
                 "weights": self.weights, "season": self.season,
                 "edge": {k: [round(v[0], 1), v[1]] for k, v in self.edge.items()},
                 "last_season": short(self.last_season), "players": short(self.players),
-                "games": self.games, "starts": self.starts,
+                "games": self.games, "starts": self.starts, "played": self.played,
                 "last_day": {t: str(d) for t, d in self.last_day.items()}}
 
     @classmethod
@@ -158,6 +196,7 @@ class Matchup:
         m.edge.update(d["edge"])
         m.players.update(d["players"])
         m.starts.update(d["starts"])
+        m.played.update(d.get("played", {}))
         m.games.update(d["games"])
         m.last_day = {t: date.fromisoformat(v) for t, v in d["last_day"].items()}
         return m

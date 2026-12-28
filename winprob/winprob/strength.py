@@ -14,6 +14,11 @@ import numpy as np
 SEASON_GAMES = 15  # a team listed this often in some season is Division I
 
 
+# Points of margin the closing line leaves out for each point of production missing.
+# Measured on 2018-19 to 2022-23.
+MISSING = 0.14
+
+
 @dataclass
 class Settings:
     ridge: float = 3.0  # weight of the prior, in games
@@ -46,6 +51,7 @@ class Pregame:
     edge: float = 0.0  # home court included in expected, before any swap
     day: int = 75  # days since November 1
     rating: float | None = None  # our own margin, when expected is a betting line or price
+    available: float = 0.0  # tonight's lineup against the usual one, from matchup.available()
 
     def swap(self) -> "Pregame":
         """The same matchup when a source lists the teams the other way round,
@@ -53,13 +59,15 @@ class Pregame:
         lined = self.rating is not None  # a line has no separate home court part
         return Pregame(-self.expected if lined else self.edge - self.expected, self.total, self.doubt, True,
                        day=self.day,
-                       rating=self.edge - self.rating if lined else None)
+                       rating=self.edge - self.rating if lined else None,
+                       available=-self.available)
 
     def use_line(self, line: float) -> None:
-        """Take the market's view, and remember how far ours was from it."""
+        """Take the market's view, and remember how far ours was from it. The
+        market is short on stars who are out, so add part of what they're worth."""
         if self.rating is None:
             self.rating = self.expected
-        self.expected = line
+        self.expected = line + MISSING * self.available
 
 
 class Strength:
