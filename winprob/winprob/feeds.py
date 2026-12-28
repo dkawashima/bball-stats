@@ -125,6 +125,44 @@ def kalshi_plays(data: dict, home_id: str) -> tuple[list, list]:
     return rows, stamps
 
 
+def play_number(play_id) -> int:
+    digits = re.search(r"\d+$", str(play_id or ""))
+    return int(digits[0]) if digits else -1
+
+
+def kalshi_newest(data: dict) -> int:
+    """The number of the newest play in Kalshi's play-by-play."""
+    return max((play_number(e.get("play_id")) for p in
+                (data.get("pbp") or {}).get("periods", []) for e in p["events"]), default=-1)
+
+
+def kalshi_live(live: dict, score: tuple) -> tuple[int, list | None]:
+    """(play number, play) from Kalshi's live score, which shows a play a little
+    before the play-by-play does. score: (home, away) before it.
+
+    It says who has the ball after the play, not who made it. A miss or rebound
+    belongs to the team with the ball, a turnover or foul to the other one."""
+    number = play_number(live.get("txodds_last_play_id"))
+    text, ball = live.get("last_play") or "", live.get("possession")
+    home, away, clock = (live.get(k) for k in ("home_points", "away_points",
+                                               "period_remaining_time"))
+    if not clock or home is None or away is None or not live.get("period"):
+        return number, None
+    low, side = text.lower(), None
+    if home != score[0] or away != score[1]:
+        side = home > score[0] if (home > score[0]) != (away > score[1]) else None
+    elif ball in ("home", "away"):
+        if "offensive foul" in low or "timeout" in low:
+            return number, None
+        if "miss" in low or "rebound" in low:
+            side = ball == "home"
+        elif "turnover" in low or "foul" in low:
+            side = ball != "home"
+    if side is None and (home, away) == tuple(score):
+        return number, None  # nothing we can use yet
+    return number, [live["period"], clock, home, away, side, kalshi_text("", text)]
+
+
 SHORT = re.compile(r"\b([A-Z])\.([A-Z][\w'’.-]+(?: (?:Jr|Sr|II|III|IV|V)\b\.?)?)")
 
 
@@ -146,6 +184,20 @@ def merged(espn: list, kalshi: list, players=()) -> list:
         fits = [n for n in players if n.startswith(m[1].lower()) and n.endswith(key(m[2]))]
         return fits[0] if len(fits) == 1 else m[0]
     return espn + [r[:5] + [SHORT.sub(full, r[5])] for r in extra]
+
+
+def filled(kalshi: list, espn: list) -> list:
+    """Kalshi's plays with ESPN's substitutions and timeouts, which Kalshi leaves
+    out, put in where the clock says. Kalshi's own order stays as it is."""
+    extra = [r for r in espn if r[5][:3].lower() == "sub"
+             or "timeout" in r[5].lower() and r[4] is not None]
+    out, i = [], 0
+    for r in kalshi:
+        while i < len(extra) and spot(extra[i]) < spot(r):
+            out.append(extra[i])
+            i += 1
+        out.append(r)
+    return out
 
 
 def plain(name: str) -> str:

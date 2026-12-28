@@ -67,8 +67,9 @@ Division I teams. Ratings use every result.
     python -m winprob.fastcast      # can this machine reach ESPN's push feed?
     python -m winprob.recorder      # writes data/live/<league>-<date>.jsonl
 
-Plays come from Kalshi's own feed. ESPN and NCAA.com fill in when it has none or
-falls behind, and are recorded to compare delays.
+Plays come from Kalshi: its live score, checked twice a second, then its
+play-by-play. ESPN adds substitutions and timeouts. ESPN and NCAA.com also fill in
+when Kalshi has no plays or falls behind, and are recorded to compare delays.
 It has no Kalshi login and cannot place an order. The paper-trading rules and the
 simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
 

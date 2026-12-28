@@ -553,3 +553,46 @@ def test_a_flagrant_foul_brings_shots_and_the_ball():
     ball.play(300, -1, "Flagrant foul committed by B.", {1: 0, -1: 0}, 3)
     ball.play(290, 1, "A makes layup", {1: 2, -1: 0}, 0)
     assert ball.side == -1
+
+
+def test_kalshi_live_score_says_who_made_each_play():
+    def live(text, ball, home=10, away=8, n=7):
+        return feeds.kalshi_live({
+            "txodds_last_play_id": n, "last_play": text, "possession": ball, "period": 1,
+            "period_remaining_time": "9:30", "home_points": home, "away_points": away}, (10, 8))
+    assert live("X makes a two-point shot.", "away", 12) == (
+        7, [1, "9:30", 12, 8, True, "X makes a two-point shot."])
+    assert live("X makes free throw 1 of 2.", "away", 10, 9)[1][4] is False
+    assert live("X misses a two-point shot.", "home")[1][4] is True
+    assert live("X turnover.", "home")[1][4] is False
+    row = live("Shooting foul on X.", "away")[1]
+    assert row[4] is True and row[5] == "Shooting foul committed by X."
+    assert live("Official timeout.", "home") == (7, None)
+    assert live(None, None, 12, n=None) == (-1, [1, "9:30", 12, 8, True, ""])
+
+
+def test_live_score_shows_a_play_until_the_play_by_play_has_it(tmp_path):
+    from winprob.recorder import Recorder
+    seen = []
+    r = Recorder.__new__(Recorder)
+    r.games, r.seen = {}, {}
+    r.emit = lambda kind, **e: seen.append(e)
+    g = {"id": "g", "feed": ([[1, "9:50", 10, 8, True, "a"]], [1]), "newest": 6}
+    r.seen["g", "kalshi"] = g["feed"][0]
+    live = {"txodds_last_play_id": 7, "last_play": "Y makes a two-point shot.",
+            "possession": "away", "period": 1, "period_remaining_time": "9:30",
+            "home_points": 12, "away_points": 8, "last_event_created_ts": 5}
+    r.live_play(g, live)
+    r.live_play(g, dict(live))
+    assert len(seen) == 1 and seen[0]["keep"] == 1 and seen[0]["stamps"] == [5]
+    r.live_play(g, live | {"last_play": "Y.Z makes a two-point shot."})
+    assert seen[-1]["rows"] == [[1, "9:30", 12, 8, True, "Y.Z makes a two-point shot."]]
+    r.live_play(g, live | {"txodds_last_play_id": 6})  # an old copy adds nothing
+    assert len(seen) == 2
+    # A game with scores but no plays has its own source.
+    h = {"id": "h"}
+    for points in (2, 2, 4):
+        r.live_play(h, {"home_points": points, "away_points": 0, "period": 1,
+                        "period_remaining_time": f"1{9 - points}:00"})
+    assert [e["source"] for e in seen[2:]] == ["score", "score"]
+    assert seen[-1]["rows"][0][2:5] == [4, 0, True]

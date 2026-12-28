@@ -263,18 +263,67 @@ class Recorder:
                 g["settled"] = True
                 self.emit("final", game=g["id"], home=g["home"]["score"],
                           away=g["away"]["score"])
-            for source in ("espn", "kalshi", "ncaa"):
+            for source in ("espn", "kalshi", "ncaa", "score"):
                 self.seen.pop((g["id"], source), None)
             return False
         return True
 
+    async def live(self) -> None:
+        """Kalshi's live scores, one request for all games. They show a play
+        before the play-by-play does, and tell us when that is worth fetching."""
+        games = {g["milestone"]["id"]: g for g in self.games.values()
+                 if g["milestone"] and g["state"] == "in" and not g.get("done")}
+        names = sorted(games)
+        for i in range(0, len(names), 100):
+            d = await self.get(feeds.KALSHI + "/live_data/batch",
+                               [("milestone_ids", n) for n in names[i:i + 100]])
+            for x in (d or {}).get("live_datas", []):
+                g = games.get(x.get("milestone_id"))
+                if g and x.get("details"):
+                    self.live_play(g, x["details"])
+
+    def live_play(self, g: dict, live: dict) -> None:
+        if live == g.get("live"):
+            return
+        g["live"] = live
+        rows, stamps = g.get("feed") or ([], [])
+        before = [r for _, r, _ in g.setdefault("early", {}).values()] or rows
+        same = g["early"].get(feeds.play_number(live.get("txodds_last_play_id")))
+        score = same[0] if same else next(
+            ((r[2], r[3]) for r in reversed(before) if r[2] is not None), (0, 0))
+        number, row = feeds.kalshi_live(live, score)
+        if row and number > g.get("newest", -1):
+            g["early"][number] = score, row, live.get("last_event_created_ts")
+        elif number < 0 and row:  # a game with scores but no plays
+            old = self.seen.get((g["id"], "score"), [])
+            score = (old[-1][2], old[-1][3]) if old else (0, 0)
+            if (row[2], row[3]) != score:
+                row = feeds.kalshi_live(live, score)[1]
+                self.plays(g["id"], "score", old + [row],
+                           [None] * len(old) + [live.get("score_last_updated_ts")])
+        self.show_kalshi(g)
+
+    def show_kalshi(self, g: dict) -> None:
+        """The play-by-play, then plays that only the live score has shown."""
+        rows, stamps = g.get("feed") or ([], [])
+        early = [g["early"][n] for n in sorted(g.get("early", {}))]
+        if rows or early:
+            self.plays(g["id"], "kalshi", rows + [r for _, r, _ in early],
+                       stamps + [s for *_, s in early])
+
     async def kalshi(self, g: dict) -> bool:
-        if g["milestone"] and g["state"] == "in":
+        # Ask when the live score is ahead, or now and then for corrections.
+        if g["milestone"] and g["state"] == "in" and (
+                g.get("early") or time.time() - g.get("asked", 0) > 6):
+            g["asked"] = time.time()
             d = await self.get(f"{feeds.KALSHI}/live_data/milestone/"
                                f"{g['milestone']['id']}/game_stats")
             if d:
-                self.plays(g["id"], "kalshi",
-                           *feeds.kalshi_plays(d, g["milestone"]["home"]))
+                rows, stamps = feeds.kalshi_plays(d, g["milestone"]["home"])
+                g["newest"] = max(g.get("newest", -1), feeds.kalshi_newest(d))
+                g["early"] = {n: e for n, e in g.get("early", {}).items() if n > g["newest"]}
+                g["feed"] = rows, stamps
+                self.show_kalshi(g)
         return not g.get("done")
 
     async def ncaa_plays(self, g: dict) -> bool:
@@ -353,7 +402,7 @@ class Recorder:
         await asyncio.gather(self.load_kalshi(),
                              *([self.load_ncaa()] if self.league == feeds.MEN else []),
                              return_exceptions=True)
-        loops = [(5, self.scoreboard), (1, self.prices), (60, self.status),
+        loops = [(5, self.scoreboard), (1, self.prices), (0.5, self.live), (60, self.status),
                  (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
             loops.append((900, self.load_ncaa))
