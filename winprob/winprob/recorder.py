@@ -227,7 +227,9 @@ class Recorder:
         g["tickers"] = feeds.pair(g, self.markets)
         if g["tickers"]:
             m = self.milestones.get(g["tickers"]["home"].rsplit("-", 1)[0])
-            g["milestone"] = m and {"id": m["id"], "home": m["details"].get("home_team_id")}
+            g["milestone"] = m and {
+                "id": m["id"], "home": m["details"].get("home_team_id"),
+                "flipped": feeds.flipped(m["details"], g["tickers"], self.markets)}
             self.emit("link", game=g["id"], tickers=g["tickers"], milestone=g["milestone"])
 
     def begin(self, g: dict) -> None:
@@ -292,7 +294,8 @@ class Recorder:
             for x in (d or {}).get("live_datas", []):
                 g = games.get(x.get("milestone_id"))
                 if g and x.get("details"):
-                    self.live_play(g, x["details"])
+                    self.live_play(g, feeds.flip_live(x["details"])
+                                   if g["milestone"].get("flipped") else x["details"])
 
     def live_play(self, g: dict, live: dict) -> None:
         if live == g.get("live"):
@@ -332,6 +335,8 @@ class Recorder:
                                f"{g['milestone']['id']}/game_stats")
             if d:
                 rows, stamps = feeds.kalshi_plays(d, g["milestone"]["home"])
+                if g["milestone"].get("flipped"):
+                    rows = feeds.flip(rows)
                 g["newest"] = max(g.get("newest", -1), feeds.kalshi_newest(d))
                 g["early"] = {n: e for n, e in g.get("early", {}).items() if n > g["newest"]}
                 g["feed"] = rows, stamps
@@ -353,8 +358,7 @@ class Recorder:
                 return True
             rows = [list(r) for r in rows]
             if g["ncaa_swapped"]:
-                rows = [[p, c, a, h, None if b is None else not b, x]
-                        for p, c, h, a, b, x in rows]
+                rows = feeds.flip(rows)
             self.plays(g["id"], "ncaa", rows, [None] * len(rows))
         return not g.get("done")
 

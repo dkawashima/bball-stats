@@ -8,7 +8,7 @@ import numpy as np
 from . import ncaa
 from .lineups import AVERAGE_FT, Floor, Lineups, key
 from .playtext import standardize
-from .possession import Ball
+from .possession import FOUL, Ball, TeamFouls
 from .strength import Pregame
 
 REGULATION = 40 * 60
@@ -80,7 +80,7 @@ class Tally:
             return
         what = ("three" if THREE.search(t) and ("makes" in t or "misses" in t)
                 else "turnover" if "turnover" in t else "rebound" if "rebound" in t
-                else "foul" if "foul" in t else None)
+                else "foul" if FOUL.search(t) else None)
         if not what or (when, side, what) in self.seen:
             return
         self.seen.add((when, side, what))
@@ -117,7 +117,7 @@ def game_states(plays: list, pre: Pregame,
     ball, teams = Ball(), {1: who.home, -1: who.away}
     tally = Tally(who.home, who.away)
     half, last_period = None, None
-    fouls, timeouts = {1: 0, -1: 0}, {1: 4, -1: 4}
+    fouls, timeouts = TeamFouls(), {1: 4, -1: 4}
     plays = standardize(plays)
     for i, (period, clock, h, a, side, text) in enumerate(plays):
         left = ncaa.period_seconds_left(period, clock)
@@ -125,7 +125,7 @@ def game_states(plays: list, pre: Pregame,
             continue
         if min(period, 2) != half:
             # Team fouls reset at halftime and carry through overtime.
-            half, fouls = min(period, 2), {1: 0, -1: 0}
+            half, fouls = min(period, 2), TeamFouls()
             if half == 2:  # at most three timeouts carry over
                 timeouts = {k: min(v, 3) for k, v in timeouts.items()}
         if last_period is not None and period > max(last_period, 2):
@@ -143,15 +143,14 @@ def game_states(plays: list, pre: Pregame,
             home, away, score_clock = h, a, (period, clock)
         floor.play(text, side, REGULATION - left if period <= 2 else REGULATION)
         t = text.lower()
-        if "foul" in t and "turnover" not in t and side:
-            fouls[side] += 1
+        fouls.play(side, t)
         if ("timeout" in t or "time out" in t) and side and not any(
                 w in t for w in ("tv ", "media", "official", "commercial")):
             timeouts[side] = max(0, timeouts[side] - 1)
         now = ncaa.clock_seconds(clock)
         loose = ball.missed if not ball.side and not ball.shots else 0
         tally.play((period, clock), side, text, loose)
-        ball.play(now, side, text, gained, fouls.get(side, 0))
+        ball.play(now, side, text, gained, fouls.count.get(side, 0))
         shooter_pct, points_coming = math.nan, 0.0
         if ball.shots:
             team = teams[ball.side]
@@ -172,7 +171,7 @@ def game_states(plays: list, pre: Pregame,
             margin, left, float(period > 2), pre.expected, pre.total, pre.doubt,
             float(pre.neutral), ball.side, ball.side * ball.shots,
             points_coming, shooter_pct, ball.clock(now),
-            ball.side * ball.after_basket, fouls[1], fouls[-1],
+            ball.side * ball.after_basket, fouls.count[1], fouls.count[-1],
             timeouts[1], timeouts[-1],
             home + away + pre.total * share_left, margin - history[0][1],
             margin - pre.expected * (1 - share_left),

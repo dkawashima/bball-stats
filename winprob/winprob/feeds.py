@@ -131,6 +131,26 @@ def kalshi_plays(data: dict, home_id: str) -> tuple[list, list]:
     return rows, stamps
 
 
+def flipped(details: dict, tickers: dict, markets: list[dict]) -> bool:
+    """Does Kalshi list the teams the other way round from ESPN? It happens at
+    neutral sites. tickers: from pair(), so "home" is ESPN's home team."""
+    team = {m["ticker"]: (m.get("custom_strike") or {}).get("basketball_team") for m in markets}
+    home = details.get("home_team_id")
+    return home is not None and home == team.get(tickers["away"])
+
+
+def flip(rows: list) -> list:
+    """The same plays with home and away exchanged."""
+    return [[p, c, a, h, None if side is None else not side, text]
+            for p, c, h, a, side, text in rows]
+
+
+def flip_live(live: dict) -> dict:
+    other = {"home": "away", "away": "home"}
+    return live | {"home_points": live.get("away_points"), "away_points": live.get("home_points"),
+                   "possession": other.get(live.get("possession"), live.get("possession"))}
+
+
 def play_number(play_id) -> int:
     digits = re.search(r"\d+$", str(play_id or ""))
     return int(digits[0]) if digits else -1
@@ -192,7 +212,8 @@ def merged(espn: list, kalshi: list, players=()) -> list:
     return espn + [r[:5] + [SHORT.sub(full, r[5])] for r in extra]
 
 
-SAME = {"madeR": "made2", "missR": "miss2", "oreb": "dreb", "sfoul": "foul"}
+SAME = {"madeR": "made2", "missR": "miss2", "oreb": "dreb", "sfoul": "foul",
+        "ofoul": "foul"}
 
 
 def filled(kalshi: list, espn: list) -> list:
@@ -225,7 +246,8 @@ def filled(kalshi: list, espn: list) -> list:
             continue
         e = min(same, key=lambda e: away(e, r))
         known[what].remove(e)
-        out.append(r[:5] + [e[5]])
+        # ESPN calls every foul personal; only Kalshi says it was a shooting foul.
+        out.append(r if what[2] == "foul" else r[:5] + [e[5]])
         other = {"tov": "stl", "miss2": "blk", "miss3": "blk"}.get(what[2])
         for b in after[what[0], other]:
             if e[1] == b[1] and b[4] is not None and b[4] != r[4]:

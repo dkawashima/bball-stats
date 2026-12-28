@@ -134,7 +134,74 @@ def test_a_foul_on_a_made_basket_brings_one_free_throw(words, clock, fouls):
     assert z[-1, Z["prev_pts"]] == 3  # one trip, not two
 
 
-def test_a_foul_long_after_a_basket_is_not_part_of_it():
-    plays = [[1, "10:00", 2, 0, True, "Al Ames makes layup"],
-             [1, "9:40", 2, 0, False, "Shooting foul."]]
-    assert states(plays, view(), Lineups())[1][-1, Z["shots"]] == 2
+def test_a_foul_long_after_a_basket():
+    basket = [1, "10:00", 2, 0, True, "Al Ames makes layup"]
+    # The other team has the ball, so a shooting foul by it can only belong to the basket.
+    late = [basket, [1, "9:48", 2, 0, False, "Shooting foul."]]
+    assert states(late, view(), Lineups())[1][-1, Z["shots"]] == 1
+    between = [basket, [1, "9:50", 2, 0, False, "Bo Burr turnover"],
+               [1, "9:40", 2, 0, False, "Shooting foul."]]
+    assert states(between, view(), Lineups())[1][-1, Z["shots"]] == 2
+
+
+def after(*plays):
+    _, z, *_ = states([[1, "10:00", 0, 0, True, "Cy Cole Defensive Rebound."], *plays],
+                      view(), Lineups())
+    return z[-1, Z["shots"]], z[-1, Z["pos"]]
+
+
+def test_technical_fouls():
+    foul = [1, "9:50", 0, 0, True, "Technical foul."]
+    one = [1, "9:50", 0, 1, False, "Bo Burr makes free throw."]
+    two = [1, "9:50", 0, 2, False, "Bo Burr makes free throw."]
+    assert after(foul) == (-2, -1)
+    assert after(foul, foul) == (-2, -1)  # listed twice
+    assert after(foul, one) == (-1, -1)
+    assert after(foul, one, two) == (0, 1)  # whoever had the ball keeps it
+    assert after(foul, [1, "9:50", 0, 1, False, "Bo Burr makes free throw 1 of 1."]) == (0, 1)
+    assert after(foul, [1, "9:50", 0, 0, False, "Technical foul."]) == (0, 1)  # they cancel
+    # On top of a shooting foul: two shots each way, in either order.
+    shooting = [1, "9:50", 0, 0, False, "Shooting foul."]
+    ours = [[1, "9:50", n, 0, True, f"Al Ames makes free throw {n} of 2."] for n in (1, 2)]
+    assert after(shooting, foul) == (2, 1)
+    assert after(shooting, foul, *ours) == (-2, -1)
+    assert after(shooting, foul, one, two) == (2, 1)
+
+
+def test_shots_listed_in_the_wrong_order():
+    foul = [1, "9:50", 0, 0, False, "Shooting foul."]
+    trip = [[1, "9:50", n - 1, 0, True, f"Al Ames makes free throw {n} of 2"] for n in (2, 1)]
+    assert after(foul, *trip) == (0, -1)
+    assert after(foul, *trip, foul) == (2, 1)
+    assert after(foul, *trip, foul, trip[1]) == (1, 1)
+
+
+def test_espn_wording_does_not_hide_a_shooting_foul():
+    kalshi = [[1, "9:50", 0, 0, False, "Shooting foul."], [1, "9:30", 0, 0, False, "BB misses a two-point shot."]]
+    espn = [[1, "9:50", 0, 0, False, "Personal foul committed by Bo Burr."]]
+    assert feeds.filled(kalshi, espn) == kalshi
+    # An offensive foul is a personal foul on ESPN, not a second one.
+    kalshi[0][5] = "Offensive foul."
+    assert feeds.filled(kalshi, espn) == kalshi
+
+
+def test_a_name_is_not_a_foul():
+    from winprob.possession import TeamFouls
+    fouls = TeamFouls()
+    fouls.play(1, "al foulland makes layup")
+    assert fouls.count == {1: 0, -1: 0}
+    fouls.play(1, "personal foul committed by al foulland.")
+    fouls.play(-1, "bo burr makes free throw 1st of 1-and-1.")
+    assert fouls.count == {1: 7, -1: 0}
+
+
+def test_kalshi_may_list_the_teams_the_other_way_round():
+    markets = [{"ticker": t, "custom_strike": {"basketball_team": t.lower()}} for t in "AB"]
+    tickers = {"home": "A", "away": "B"}
+    assert feeds.flipped({"home_team_id": "b"}, tickers, markets)
+    assert not feeds.flipped({"home_team_id": "a"}, tickers, markets)
+    assert not feeds.flipped({}, tickers, [{"ticker": "A"}, {"ticker": "B"}])
+    assert feeds.flip([[1, "9:50", 3, 5, True, "x"], [1, "9:40", 3, 5, None, "y"]]) == [
+        [1, "9:50", 5, 3, False, "x"], [1, "9:40", 5, 3, None, "y"]]
+    live = feeds.flip_live({"home_points": 3, "away_points": 5, "possession": "home", "x": 1})
+    assert live == {"home_points": 5, "away_points": 3, "possession": "away", "x": 1}

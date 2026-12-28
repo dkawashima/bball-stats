@@ -21,7 +21,7 @@ from . import ncaa
 from .features import AT, FOULER, SIGNS, THREE, game_states
 from .lineups import Floor, key
 from .playtext import standardize
-from .possession import Ball
+from .possession import FOUL, Ball, TeamFouls
 
 BASE = 31  # inputs shared with the first model
 MORE = [
@@ -65,7 +65,7 @@ def kind_of(text: str, offensive: bool) -> str | None:
         return "oreb" if offensive else "dreb"
     if "offensive foul" in text:
         return "ofoul"
-    if "foul" in text:
+    if FOUL.search(text):
         return "sfoul" if "shooting" in text else "foul"
     if "timeout" in text or "time out" in text:
         return "media" if any(w in text for w in ("tv ", "media", "official",
@@ -110,7 +110,7 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
     ball = SeasonBall(season)
     home = away = 0
     score_clock = half = last_period = undo = None
-    fouls = {1: 0, -1: 0}
+    fouls = TeamFouls()
     start, scored_last, chance, after_timeout, stopped = UNKNOWN, 0.0, 1, 0, 0.0
     arrow, tipped, before_tip = 0, False, 1.0
     owner = began = number = 0  # who has had the ball, the margin then, possessions so far
@@ -124,7 +124,7 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
             continue
         t, now = text.lower(), ncaa.clock_seconds(clock)
         if min(period, 2) != half:
-            half, fouls = min(period, 2), {1: 0, -1: 0}
+            half, fouls = min(period, 2), TeamFouls()
         if period != last_period:
             if period == 2:
                 at_half = home - away
@@ -144,16 +144,15 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
             home, away, score_clock = h, a, (period, clock)
         played = 2400 - left if period <= 2 else 2400 + (period - 3) * 300 + 300 - left
         margin = home - away
-        if "foul" in t and "turnover" not in t and side:
-            fouls[side] += 1
+        fouls.play(side, t)
         floor.play(text, side, min(played, 2400))
         loose = ball.missed if not ball.side and not ball.shots else 0
         kind = kind_of(t, side == loose and side != 0)
-        if kind == "sfoul" and fouls.get(side, 0) >= 7:
+        if kind == "sfoul" and fouls.count.get(side, 0) >= 7:
             kind = "foul"  # the training plays don't tell them apart in the bonus
         bag = bags.setdefault((period, now), np.zeros(2 * len(KINDS), np.int8))
         twice = (period, clock, side, kind) in seen
-        ball.play(now, side, text, gained, fouls.get(side, 0))
+        ball.play(now, side, text, gained, fouls.count.get(side, 0))
         if kind in PAUSE:
             after_timeout, stopped = 1, 1.0
         elif kind in FOULS or kind == "jump":
