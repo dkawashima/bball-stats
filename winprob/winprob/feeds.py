@@ -5,10 +5,12 @@ back in the shape features.game_states() takes:
 [period, clock, home score, away score, by the home team, text]
 """
 import re
+from collections import defaultdict
 from datetime import datetime
 from math import log
 from statistics import median
 
+from .deep import kind_of
 from .espn_text import SKIP, wording
 from .lineups import key
 from .ncaa import clock_seconds
@@ -100,6 +102,7 @@ def espn_starters(data: dict, home_id: str) -> dict[str, list]:
 # Kalshi
 
 FOUL = re.compile(r"^(.*?)foul on (.+?)\.?$", re.I)
+STOLEN = re.compile(r"turnover(, stolen by .+)?\.$", re.I)
 
 
 def kalshi_text(kind: str, text: str) -> str:
@@ -107,7 +110,8 @@ def kalshi_text(kind: str, text: str) -> str:
         return f"{m[1] or 'Personal '}foul committed by {m[2]}."
     if "timeout" in kind:
         return f"{text} (timeout)"
-    return text
+    # It names the kind of turnover unless it was a steal.
+    return STOLEN.sub("turnover (steals).", text)
 
 
 def kalshi_plays(data: dict, home_id: str) -> tuple[list, list]:
@@ -118,9 +122,11 @@ def kalshi_plays(data: dict, home_id: str) -> tuple[list, list]:
         kind, team = e.get("event_type", ""), e.get("attribution")
         if kind in ("startperiod", "endperiod", "officialtimeout") or not e.get("clock"):
             continue
+        text = kalshi_text(kind, e.get("description") or "")
+        if team and text.startswith("Tip-off"):
+            text = "Jump Ball won by the tip"  # the team it names won it
         rows.append([period, e["clock"], e.get("home_points"), e.get("away_points"),
-                     team == home_id if team else None,
-                     kalshi_text(kind, e.get("description") or "")])
+                     team == home_id if team else None, text])
         stamps.append(e.get("wall_clock"))
     return rows, stamps
 
@@ -186,17 +192,46 @@ def merged(espn: list, kalshi: list, players=()) -> list:
     return espn + [r[:5] + [SHORT.sub(full, r[5])] for r in extra]
 
 
+SAME = {"madeR": "made2", "missR": "miss2", "oreb": "dreb", "sfoul": "foul"}
+
+
 def filled(kalshi: list, espn: list) -> list:
-    """Kalshi's plays with ESPN's substitutions and timeouts, which Kalshi leaves
-    out, put in where the clock says. Kalshi's own order stays as it is."""
-    extra = [r for r in espn if r[5][:3].lower() == "sub"
-             or "timeout" in r[5].lower() and r[4] is not None]
+    """Kalshi's plays with what only ESPN tells: substitutions and timeouts, put in
+    where the clock says, and full wording (a layup, who stole the ball) for the
+    plays both have. Kalshi's order, clock and score stay as they are."""
+    def look(r):
+        kind = kind_of(r[5].lower(), False)
+        return r[0], r[4], SAME.get(kind, kind)
+    known, extra, after = defaultdict(list), [], defaultdict(list)
+    for r in espn:
+        low = r[5].lower()
+        if low[:3] == "sub" or "timeout" in low and r[4] is not None:
+            extra.append(r)
+        elif (what := look(r))[2] in ("stl", "blk"):
+            after[what[0], what[2]].append(r)
+        elif what[2]:
+            known[what].append(r)
+    away = lambda a, b: abs((clock_seconds(a[1]) or 0) - (clock_seconds(b[1]) or 0))
     out, i = [], 0
     for r in kalshi:
         while i < len(extra) and spot(extra[i]) < spot(r):
             out.append(extra[i])
             i += 1
-        out.append(r)
+        what = look(r)
+        same = [e for e in known[what] if away(e, r) <= 4
+                and (what[2] not in ("made2", "made3", "ftm") or e[2:4] == r[2:4])]
+        if not same:
+            out.append(r)
+            continue
+        e = min(same, key=lambda e: away(e, r))
+        known[what].remove(e)
+        out.append(r[:5] + [e[5]])
+        other = {"tov": "stl", "miss2": "blk", "miss3": "blk"}.get(what[2])
+        for b in after[what[0], other]:
+            if e[1] == b[1] and b[4] is not None and b[4] != r[4]:
+                out.append(r[:4] + b[4:6])
+                after[what[0], other].remove(b)
+                break
     return out
 
 

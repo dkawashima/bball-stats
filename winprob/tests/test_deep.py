@@ -1,0 +1,115 @@
+"""The second win model and the wording of Kalshi's plays."""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from winprob import feeds
+from winprob.deep import (BASKET, DEAD_BALL, DEF_REBOUND, OFF_REBOUND, STEAL, DeepModel, Z,
+                          states)
+from winprob.features import AT
+from winprob.lineups import Lineups
+from winprob.strength import Pregame
+
+GAME = [
+    [1, "20:00", 0, 0, True, "Jump Ball won by A"],
+    [1, "19:40", 2, 0, True, "Al Ames makes layup"],
+    [1, "19:20", 2, 0, False, "Bo Burr turnover"],
+    [1, "19:20", 2, 0, True, "Cy Cole Steal."],
+    [1, "19:05", 2, 0, True, "Al Ames misses jumper"],
+    [1, "19:02", 2, 0, True, "Cy Cole Offensive Rebound."],
+    [1, "18:50", 2, 0, True, "Al Ames misses three point jumper"],
+    [1, "18:47", 2, 0, False, "Bo Burr Defensive Rebound."],
+    [1, "18:30", 2, 0, False, "Bo Burr turnover (out of bounds)"],
+    [2, "19:50", 2, 0, False, "Dan Dorn misses jumper"],
+    [2, "0:20", 2, 0, True, "Cy Cole Defensive Rebound."],
+]
+
+
+def view():
+    p = Pregame(expected=1.0, total=145.0, doubt=5.0, neutral=False)
+    p.use_line(3.0)
+    return p
+
+
+@pytest.fixture(scope="module")
+def model():
+    m = DeepModel.load(Path(__file__).parents[1] / "models" / "deep")
+    if m is None:
+        pytest.skip("no trained model here")
+    return m
+
+
+def test_it_knows_how_each_possession_began():
+    _, z, *_ = states(GAME, view(), Lineups())
+    assert list(z[:9, Z["start"]].astype(int))[1:] == [
+        BASKET, DEAD_BALL, STEAL, STEAL, OFF_REBOUND, OFF_REBOUND, DEF_REBOUND, DEAD_BALL]
+    assert list(z[[1, 3, 7], Z["pos"]]) == [-1, 1, -1]
+    assert z[3, Z["prev_pts"]] == 0
+
+
+def test_the_side_that_lost_the_tip_starts_the_second_half():
+    x, z, *_ = states(GAME, view(), Lineups())
+    assert (z[:9, Z["arrow"]] == -1).all()
+    assert (z[9:, Z["arrow"]] == 1).all()  # used, so it turned around
+
+
+def test_nothing_later_changes_an_earlier_state():
+    whole = states(GAME, view(), Lineups())
+    for n in range(1, len(GAME) + 1):
+        part = states(GAME[:n], view(), Lineups())
+        for a, b in zip(part, whole):
+            np.testing.assert_array_equal(a[-1], b[n - 1])
+
+
+def test_both_benches_add_up_to_one(model):
+    x, z, bags, period, clock, line = states(GAME, view(), Lineups())
+    from winprob.deep import OTHER_LINE, flip_x, flip_z
+    turned = bags.reshape(len(bags), -1, 2)[:, :, ::-1].reshape(bags.shape)
+    for n in (4, 9, 11):
+        cut = lambda *v: tuple(a[:n] for a in v)
+        ours = model.log_odds(cut(x, z, bags, period, clock, line))
+        theirs = model.log_odds(cut(flip_x(x), flip_z(z), turned, period, clock,
+                                    line * OTHER_LINE))
+        assert ours == pytest.approx(-theirs, abs=1e-5)
+
+
+def test_up_two_with_the_ball_at_the_end_is_nearly_won(model):
+    ahead = model.predict(GAME, view(), Lineups())
+    without = model.predict(GAME[:-1] + [[2, "0:20", 2, 0, False,
+                                          "Bo Burr Offensive Rebound."]], view(), Lineups())
+    assert ahead > 0.88 and without < ahead - 0.05
+
+
+def test_saved_and_loaded_the_same(model, tmp_path):
+    model.save(tmp_path)
+    again = DeepModel.load(tmp_path)
+    assert again.predict(GAME, view(), Lineups()) == pytest.approx(
+        model.predict(GAME, view(), Lineups()), abs=1e-6)
+
+
+def test_kalshi_wording():
+    assert feeds.kalshi_text("turnover", "TCU turnover.") == "TCU turnover (steals)."
+    assert feeds.kalshi_text("turnover", "TCU turnover, stolen by J.Orr.") == \
+        "TCU turnover (steals)."
+    same = "TCU turnover (out of bounds)."
+    assert feeds.kalshi_text("turnover", same) == same
+    tip = {"event_type": "jump", "clock": "20:00", "home_points": 0, "away_points": 0,
+           "description": "Tip-off.", "attribution": "h"}
+    rows, _ = feeds.kalshi_plays({"pbp": {"periods": [
+        {"period_number": 1, "events": [tip]}]}}, "h")
+    _, z, *_ = states(rows, view(), Lineups())
+    assert z[0, Z["arrow"]] == -1
+
+
+def test_espn_adds_detail_but_not_plays_kalshi_lacks():
+    kalshi = [[1, "19:40", 2, 0, True, "A.Ames makes a two-point shot."],
+              [1, "19:21", 2, 0, False, "BB turnover (steals)."],
+              [1, "19:06", 2, 0, True, "AA misses a two-point shot."]]
+    out = feeds.filled(kalshi, GAME[:7])
+    assert [r[5] for r in out] == ["Al Ames makes layup", "Bo Burr turnover",
+                                   "Cy Cole Steal.", "Al Ames misses jumper"]
+    assert [r[1] for r in out] == ["19:40", "19:21", "19:21", "19:06"]
+    assert feeds.filled(kalshi, []) == kalshi
+    x, z, *_ = states(out, view(), Lineups())
+    assert z[-1, Z["h_rim"]] == 1 and x[-1, AT["margin"]] == 2
