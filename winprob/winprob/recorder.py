@@ -52,6 +52,7 @@ class Recorder:
         self.bucket = os.getenv("RECORDINGS_BUCKET")
         self.run_name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         self.uploaded: dict[Path, int] = {}
+        self.traded: tuple[float, set] = 0.0, set()  # newest trade's time, ids we've seen
         self.pause = 0.0  # Kalshi asked us to slow down until then
 
     # writing
@@ -370,6 +371,37 @@ class Recorder:
                         self.books[game] = book, time.time()
                         self.emit("book", game=game, **book)
 
+    async def trades(self) -> None:
+        """Trades in our games. One request covers all of Kalshi, newest first,
+        which costs less than asking about each market."""
+        wanted = {t: (g["id"], side) for g in self.games.values()
+                  if g["tickers"] and g["state"] == "in" and not g.get("done")
+                  for side, t in g["tickers"].items()}
+        if not wanted:
+            return
+        newest, seen = self.traded
+        since = max(newest - 2, time.time() - 20)
+        found, ids, params = {}, set(), {"limit": 1000, "min_ts": int(since)}
+        whole = False  # if a page is missing, go back for it next time
+        for _ in range(4):
+            d = await self.get(feeds.KALSHI + "/markets/trades", params)
+            rows = (d or {}).get("trades") or []
+            for row in rows:  # newest first
+                ticker, trade = feeds.trade(row)
+                newest = max(newest, trade[3])
+                ids.add(row["trade_id"])
+                if ticker in wanted and row["trade_id"] not in seen:
+                    game, side = wanted[ticker]
+                    found.setdefault(game, []).append([side, *trade])
+            whole = d is not None and (not rows or not d.get("cursor") or trade[3] < since)
+            if whole or d is None:
+                break
+            params["cursor"] = d["cursor"]
+        self.traded = (newest if whole else self.traded[0],
+                       ids | (seen if len(seen) < 20000 else set()))
+        for game, rows in found.items():
+            self.emit("trades", game=game, rows=sorted(rows, key=lambda r: r[4]))
+
     def upload(self) -> None:
         """A file per run and day, so a restart never overwrites an earlier one."""
         import boto3  # only needed in the cloud
@@ -405,7 +437,7 @@ class Recorder:
         loops = [(5, self.scoreboard), (1, self.prices), (0.5, self.live), (60, self.status),
                  (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
-            loops.append((900, self.load_ncaa))
+            loops += [(900, self.load_ncaa), (2, self.trades)]
         stop = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
         work = asyncio.gather(self.follow(), *(self.every(s, call) for s, call in loops))

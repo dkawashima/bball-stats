@@ -69,7 +69,8 @@ Division I teams. Ratings use every result.
 
 Plays come from Kalshi: its live score, checked twice a second, then its
 play-by-play. ESPN adds substitutions and timeouts. ESPN and NCAA.com also fill in
-when Kalshi has no plays or falls behind, and are recorded to compare delays.
+when Kalshi has no plays or falls behind, and are recorded to compare delays. In
+men's games it also records order books every second and every trade.
 It has no Kalshi login and cannot place an order. The paper-trading rules and the
 simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
 

@@ -1,9 +1,10 @@
 """Fixtures are made up, shaped like NCAA.com responses."""
+import asyncio
 import base64
 import json
 import time
 import zlib
-from datetime import date
+from datetime import date, datetime, timezone
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -596,3 +597,28 @@ def test_live_score_shows_a_play_until_the_play_by_play_has_it(tmp_path):
                         "period_remaining_time": f"1{9 - points}:00"})
     assert [e["source"] for e in seen[2:]] == ["score", "score"]
     assert seen[-1]["rows"][0][2:5] == [4, 0, True]
+
+
+def test_trades_are_recorded_once_and_only_for_our_games(tmp_path):
+    now = time.time()
+
+    def row(n, ticker, ago):
+        when = datetime.fromtimestamp(now - ago, timezone.utc).isoformat()
+        return {"trade_id": str(n), "ticker": ticker, "yes_price_dollars": "0.4400",
+                "count_fp": "5.50", "taker_outcome_side": "no", "created_time": when}
+    pages = [{"trades": [row(3, "HOME", 5), row(2, "NBA", 6)], "cursor": "more"}, None,
+             {"trades": [row(4, "HOME", 4), row(3, "HOME", 5)], "cursor": "more"},
+             {"trades": [row(2, "NBA", 6), row(1, "AWAY", 7)], "cursor": ""}]
+    r = recorder.Recorder(None, tmp_path)
+    r.games["g"] = {"id": "g", "state": "in", "tickers": {"home": "HOME", "away": "AWAY"}}
+
+    async def get(url, params=None):
+        return pages.pop(0)
+    r.get = get
+    asyncio.run(r.trades())  # Kalshi refuses the second page
+    asyncio.run(r.trades())
+    path, = tmp_path.iterdir()
+    first, second = [json.loads(line)["rows"] for line in path.open()]
+    assert [x[0] for x in first] == ["home"] and not pages
+    assert [x[0] for x in second] == ["away", "home"]
+    assert second[1][1:4] == [0.44, 5.5, "no"] and abs(second[1][4] - now + 4) < 0.01

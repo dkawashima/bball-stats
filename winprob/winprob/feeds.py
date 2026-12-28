@@ -271,6 +271,13 @@ def listed_line(game: dict, markets: list[dict]) -> float | None:
     return market_line(buy[tickers["home"]], buy[tickers["away"]])
 
 
+def trade(row: dict) -> tuple[str, list]:
+    """(ticker, [Yes price, contracts, side the taker bought, time])."""
+    when = datetime.fromisoformat(row["created_time"].replace("Z", "+00:00")).timestamp()
+    return row["ticker"], [round(float(row["yes_price_dollars"]), 4), float(row["count_fp"]),
+                           row["taker_outcome_side"], round(when, 3)]
+
+
 def asks(book: dict) -> list[list[float]]:
     """[[price, contracts]] to buy Yes, cheapest first. A bid for No at 40c is
     an offer to sell Yes at 60c."""
