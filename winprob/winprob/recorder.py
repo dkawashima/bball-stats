@@ -5,8 +5,9 @@ of this public repository), it also makes paper trades as it goes.
     python -m winprob.recorder --league nba --hours 3   # record only
 
 With RECORDINGS_BUCKET set, it copies the files to that S3 bucket every 10 minutes
-and when stopped. It never places an order: it has no Kalshi login and no code to
-send one.
+and when stopped. With a Kalshi key (see stream.py) it hears about prices and trades
+as they happen, instead of asking every second or two. It never places an order: it
+has no code to send one.
 """
 import argparse
 import asyncio
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import httpx
 
-from . import fastcast, feeds, ncaa
+from . import fastcast, feeds, ncaa, stream
 from .model import Bundle
 
 try:
@@ -53,6 +54,15 @@ class Recorder:
         self.run_name = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
         self.uploaded: dict[Path, int] = {}
         self.traded: tuple[float, set] = 0.0, set()  # newest trade's time, ids we've seen
+        try:
+            self.key = stream.login()
+        except Exception as e:  # say what, but never show the key
+            log.error("can't read the Kalshi key (%s); asking for prices instead",
+                      type(e).__name__)
+            self.key = None
+        self.heard: dict[str, list] = {}  # books from Kalshi's stream, by ticker
+        self.fresh: dict[str, list] = {}  # its trades not yet recorded, by ticker
+        self.streamed: set[str] = set()  # tickers whose trades it is sending
         self.pause = 0.0  # Kalshi asked us to slow down until then
 
     # writing
@@ -347,10 +357,78 @@ class Recorder:
             self.plays(g["id"], "ncaa", rows, [None] * len(rows))
         return not g.get("done")
 
+    def tickers(self, live: bool = False) -> dict[str, tuple]:
+        """{ticker: (game, side)} for the games being recorded."""
+        return {t: (g["id"], side) for g in self.games.values()
+                if g["tickers"] and not g.get("done") and (g["state"] == "in" or not live)
+                for side, t in g["tickers"].items()}
+
+    async def listen(self) -> None:
+        """Kalshi's stream. Whenever it is down, prices() and trades() ask instead."""
+        def on_book(ticker: str, asks: list) -> None:
+            self.heard[ticker] = asks[:10]
+            self.streamed.add(ticker)
+
+        def on_trade(ticker: str, name: str, trade: list) -> None:
+            newest, seen = self.traded
+            if name not in seen:
+                if len(seen) > 50000:
+                    seen.clear()
+                seen.add(name)
+                self.traded = max(newest, trade[3]), seen
+                self.fresh.setdefault(ticker, []).append(trade)
+        wait = 1
+        while True:
+            began = time.time()
+            try:
+                await stream.listen(self.key, self.tickers, on_book, on_trade)
+            except Exception as e:
+                self.errors["stream"] = self.errors.get("stream", 0) + 1
+                log.warning("Kalshi's stream: %r; asking for prices meanwhile", e)
+            finally:
+                self.heard.clear()
+                self.streamed.clear()
+            wait = 1 if time.time() - began > 60 else min(wait * 2, 300)
+            await asyncio.sleep(wait)
+
+    async def pass_on(self) -> None:
+        """Hand over what the stream sent since the last look, 20 times a second."""
+        wanted = self.tickers()
+        found: dict[str, dict] = {}
+        for ticker, asks in self.heard.items():
+            if ticker in wanted:
+                game, side = wanted[ticker]
+                found.setdefault(game, {})[side] = asks
+        self.show_books(found, 1, tops=True)
+        fresh, self.fresh = self.fresh, {}
+        trades: dict[str, list] = {}
+        for ticker, rows in fresh.items():
+            if ticker in wanted:
+                game, side = wanted[ticker]
+                if self.games[game]["state"] == "in":
+                    trades.setdefault(game, []).extend([side, *r] for r in rows)
+        for game, rows in trades.items():
+            self.emit("trades", game=game, rows=sorted(rows, key=lambda r: r[4]))
+
+    def show_books(self, found: dict[str, dict], again: float, tops: bool = False) -> None:
+        """Record books that changed, and unchanged ones after `again` seconds to show
+        they're current. With tops, only a new best price counts as a change."""
+        for game, book in found.items():
+            if len(book) < 2:
+                continue
+            if not self.games[game].get("tipped") and book["home"] and book["away"]:
+                self.games[game]["market"] = feeds.market_line(
+                    book["home"][0][0], book["away"][0][0]), time.time()
+            old, when = self.books.get(game, (None, 0))
+            key = [[a[0] for a in book[s][:1]] for s in ("home", "away")] if tops else book
+            was = old and ([[a[0] for a in old[s][:1]] for s in ("home", "away")]
+                           if tops else old)
+            if key != was or time.time() - when > again:
+                self.books[game] = book, time.time()
+                self.emit("book", game=game, **book)
+
     async def prices(self) -> None:
-        wanted = {t: (g["id"], side) for g in self.games.values()
-                  if g["tickers"] and not g.get("done")
-                  for side, t in g["tickers"].items()}
+        wanted = {t: v for t, v in self.tickers().items() if t not in self.heard}
         names = sorted(wanted)
         for i in range(0, len(names), 100):
             d = await self.get(feeds.KALSHI + "/markets/orderbooks",
@@ -360,24 +438,13 @@ class Recorder:
                 if b["ticker"] in wanted:
                     game, side = wanted[b["ticker"]]
                     found.setdefault(game, {})[side] = feeds.asks(b)[:10]
-            for game, book in found.items():
-                if len(book) == 2:
-                    if not self.games[game].get("tipped") and book["home"] and book["away"]:
-                        self.games[game]["market"] = feeds.market_line(
-                            book["home"][0][0], book["away"][0][0]), time.time()
-                    old, when = self.books.get(game, (None, 0))
-                    # Repeat an unchanged book now and then, to show it's current.
-                    if book != old or time.time() - when > 3:
-                        self.books[game] = book, time.time()
-                        self.emit("book", game=game, **book)
+            self.show_books(found, 3)
 
     async def trades(self) -> None:
         """Trades in our games. One request covers all of Kalshi, newest first,
         which costs less than asking about each market."""
-        wanted = {t: (g["id"], side) for g in self.games.values()
-                  if g["tickers"] and g["state"] == "in" and not g.get("done")
-                  for side, t in g["tickers"].items()}
-        if not wanted:
+        wanted = self.tickers(live=True)
+        if not set(wanted) - self.streamed:
             return
         newest, seen = self.traded
         since = max(newest - 2, time.time() - 20)
@@ -390,13 +457,16 @@ class Recorder:
                 ticker, trade = feeds.trade(row)
                 newest = max(newest, trade[3])
                 ids.add(row["trade_id"])
-                if ticker in wanted and row["trade_id"] not in seen:
+                if (ticker in wanted and row["trade_id"] not in self.traded[1]
+                        and not row.get("is_block_trade")):
+                    self.traded[1].add(row["trade_id"])
                     game, side = wanted[ticker]
                     found.setdefault(game, []).append([side, *trade])
             whole = d is not None and (not rows or not d.get("cursor") or trade[3] < since)
             if whole or d is None:
                 break
             params["cursor"] = d["cursor"]
+        seen = self.traded[1]  # the stream may have added some meanwhile
         self.traded = (newest if whole else self.traded[0],
                        ids | (seen if len(seen) < 20000 else set()))
         for game, rows in found.items():
@@ -438,9 +508,11 @@ class Recorder:
                  (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
             loops += [(900, self.load_ncaa), (2, self.trades)]
+        if self.key:
+            loops.append((0.05, self.pass_on))
         stop = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-        work = asyncio.gather(self.follow(), *(self.every(s, call) for s, call in loops))
+        work = asyncio.gather(self.follow(), *([self.listen()] if self.key else []), *(self.every(s, call) for s, call in loops))
         try:
             await asyncio.wait_for(stop.wait(), hours and hours * 3600)
         except asyncio.TimeoutError:

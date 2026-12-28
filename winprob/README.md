@@ -71,7 +71,8 @@ Plays come from Kalshi: its live score, checked twice a second, then its
 play-by-play. ESPN adds substitutions and timeouts. ESPN and NCAA.com also fill in
 when Kalshi has no plays or falls behind, and are recorded to compare delays. In
 men's games it also records order books every second and every trade.
-It has no Kalshi login and cannot place an order. The paper-trading rules and the
+With a read-only Kalshi API key it hears every price change and trade as it happens
+(`python -m winprob.stream` tests the key). It has no code to place an order. The paper-trading rules and the
 simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
 
 ## Train
@@ -116,6 +117,10 @@ Nothing needs installing: it all runs in the AWS website.
    Type `yes` each time Terraform shows its plan. To paper trade as well, first
    use CloudShell's **Actions > Upload file** for `trading-bot-private.tar.gz`,
    then `tar xzf ~/trading-bot-private.tar.gz -C ..`.
+   For Kalshi's live prices, create a **read-only** API key on Kalshi's account page,
+   upload its file the same way and run `./kalshi_key.sh ~/<file>` before
+   `./cloudshell.sh`. It is stored encrypted in your AWS account. Never put it in
+   this repository.
 5. It prints the API's address and the command that shows whether ESPN's push
    feed connected.
 

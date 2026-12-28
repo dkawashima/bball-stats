@@ -7,6 +7,13 @@ tf() { terraform -chdir=infra "$@"; }
 region=${AWS_REGION:-us-east-1}
 export TF_VAR_region="$region" TF_VAR_allowed_cidr="$cidr"
 
+# Use Kalshi's live stream if kalshi_key.sh has saved a key.
+if aws ssm get-parameter --region "$region" --name /cbb-winprob/kalshi-private-key >/dev/null 2>&1; then
+  export TF_VAR_kalshi=1
+else
+  echo "No Kalshi key saved: prices will be checked every second instead of streamed."
+fi
+
 tf init -input=false
 # Create the registry first so the image exists before the service starts.
 tf apply -target=aws_ecr_repository.app -target=output.ecr_url

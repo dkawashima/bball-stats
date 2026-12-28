@@ -7,9 +7,13 @@ import zlib
 from datetime import date, datetime, timezone
 
 import numpy as np
+import pytest
+import websockets
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from fastapi.testclient import TestClient
 
-from winprob import (dataset, espn, explain, fastcast, features, feeds, ncaa, recorder,
+from winprob import (dataset, espn, explain, fastcast, features, feeds, ncaa, recorder, stream,
                      service, train)
 from winprob.dataset import Result
 from winprob.features import AT, game_states
@@ -622,3 +626,86 @@ def test_trades_are_recorded_once_and_only_for_our_games(tmp_path):
     assert [x[0] for x in first] == ["home"] and not pages
     assert [x[0] for x in second] == ["away", "home"]
     assert second[1][1:4] == [0.44, 5.5, "no"] and abs(second[1][4] - now + 4) < 0.01
+
+
+def pem(key):
+    return key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
+
+
+@pytest.mark.parametrize("squash", [str, lambda s: s.replace("\n", " "),
+                                    lambda s: s.replace("\n", "\\n")])
+def test_kalshi_keys_sign_however_they_were_pasted(squash):
+    for key in (rsa.generate_private_key(65537, 2048), ed25519.Ed25519PrivateKey.generate()):
+        h = stream.headers("me", stream.private_key(squash(pem(key))), 12.345)
+        signed, text = base64.b64decode(h["KALSHI-ACCESS-SIGNATURE"]), b"12345GET" + stream.PATH.encode()
+        if isinstance(key, rsa.RSAPrivateKey):
+            key.public_key().verify(signed, text, padding.PSS(padding.MGF1(hashes.SHA256()), 32),
+                                    hashes.SHA256())
+        else:
+            key.public_key().verify(signed, text)
+
+
+def test_a_bad_key_does_not_stop_the_recorder(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("KALSHI_KEY_ID", "me")
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY", "-----BEGIN PRIVATE KEY-----SECRET-----END PRIVATE KEY-----")
+    assert recorder.Recorder(None, tmp_path).key is None and "SECRET" not in caplog.text
+
+
+def test_the_stream_feeds_the_recorder_and_drops_books_it_cannot_trust(tmp_path, monkeypatch):
+    now = int(time.time() * 1000)
+
+    def book(ticker, seq, no):
+        return {"type": "orderbook_snapshot", "sid": 1, "seq": seq, "msg": {
+            "market_ticker": ticker, "no_dollars_fp": [[no, "20.00"]]}}
+
+    def change(seq, price, n):
+        return {"type": "orderbook_delta", "sid": 1, "seq": seq, "msg": {
+            "market_ticker": "HOME", "price_dollars": price, "delta_fp": n, "side": "no"}}
+
+    def sold(name, block=False):
+        return {"type": "trade", "sid": 2, "seq": 1, "msg": {
+            "trade_id": name, "market_ticker": "HOME", "yes_price_dollars": "0.4400",
+            "count_fp": "5.50", "taker_outcome_side": "no", "ts_ms": now,
+            "is_block_trade": block}}
+    asked, step = [], asyncio.Event
+
+    async def main():
+        gap = step()
+
+        async def kalshi(ws):
+            assert ws.request.headers["KALSHI-ACCESS-KEY"] == "me"
+            asked.extend([json.loads(await ws.recv()), json.loads(await ws.recv())])
+            for m in (book("HOME", 1, "0.4000"), book("AWAY", 2, "0.5800"), sold("a"),
+                      sold("a"), sold("b", block=True), change(3, "0.4100", "7.00")):
+                await ws.send(json.dumps(m))
+            await gap.wait()
+            await ws.send(json.dumps(change(5, "0.4100", "-7.00")))  # number 4 is missing
+            await ws.wait_closed()
+        async with websockets.serve(kalshi, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(stream.listen, "__defaults__", (f"ws://127.0.0.1:{port}",))
+            r = recorder.Recorder(None, tmp_path)
+            r.key = "me", ed25519.Ed25519PrivateKey.generate()
+            r.games["g"] = {"id": "g", "state": "in", "tickers": {"home": "HOME", "away": "AWAY"}}
+            listening = asyncio.create_task(r.listen())
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if r.fresh and len(r.heard.get("HOME", [])) == 2:
+                    break
+            await r.pass_on()
+            await r.prices()  # nothing left to ask for: this would fail without a client
+            await r.trades()
+            gap.set()
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if not r.heard:
+                    break
+            assert not r.heard and not r.streamed and r.errors == {"stream": 1}
+            listening.cancel()
+    asyncio.run(main())
+    assert [a["params"]["channels"] for a in asked] == [["orderbook_delta"], ["trade"]]
+    path, = tmp_path.iterdir()
+    prices, trades = [json.loads(line) for line in path.open()]
+    assert prices["home"] == [[0.59, 7], [0.6, 20]] and prices["away"] == [[0.42, 20]]
+    assert trades["rows"] == [["home", 0.44, 5.5, "no", now / 1000]]

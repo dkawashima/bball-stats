@@ -23,6 +23,20 @@ variable "recording" {
   default     = 1
 }
 
+variable "kalshi" {
+  description = "1 once a read-only Kalshi key is saved in Parameter Store, for its live stream."
+  default     = 0
+}
+
+locals {
+  kalshi_keys = var.kalshi == 1 ? {
+    KALSHI_KEY_ID      = "/${var.name}/kalshi-key-id"
+    KALSHI_PRIVATE_KEY = "/${var.name}/kalshi-private-key"
+  } : {}
+}
+
+data "aws_caller_identity" "me" {}
+
 provider "aws" { region = var.region }
 
 data "aws_vpc" "default" { default = true }
@@ -58,6 +72,20 @@ resource "aws_iam_role" "execution" {
 resource "aws_iam_role_policy_attachment" "execution" {
   role       = aws_iam_role.execution.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "kalshi" {
+  count = var.kalshi
+  role  = aws_iam_role.execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = "ssm:GetParameters"
+      Resource = [for path in local.kalshi_keys :
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.me.account_id}:parameter${path}"]
+    }]
+  })
 }
 
 resource "aws_security_group" "app" {
@@ -174,6 +202,7 @@ resource "aws_ecs_task_definition" "recorder" {
       { name = "RECORDINGS_BUCKET", value = aws_s3_bucket.recordings.bucket },
       { name = "AWS_REGION", value = var.region },
     ]
+    secrets = [for name, path in local.kalshi_keys : { name = name, valueFrom = path }]
     logConfiguration = {
       logDriver = "awslogs"
       options = {
