@@ -42,6 +42,7 @@ class Recorder:
         self.series, self.kalshi_league = feeds.SERIES[league]
         self.games: dict[str, dict] = {}
         self.tasks: dict[str, asyncio.Task] = {}
+        self.queues: dict[str, list] = {}  # bids by market
         self.seen: dict[tuple, list] = {}  # plays by (game, source)
         self.books: dict[str, tuple] = {}
         self.markets: list[dict] = []
@@ -365,8 +366,9 @@ class Recorder:
 
     async def listen(self) -> None:
         """Kalshi's stream. Whenever it is down, prices() and trades() ask instead."""
-        def on_book(ticker: str, asks: list) -> None:
+        def on_book(ticker: str, asks: list, bids: list) -> None:
             self.heard[ticker] = asks[:10]
+            self.queues[ticker] = bids[:10]
             self.streamed.add(ticker)
 
         def on_trade(ticker: str, name: str, trade: list) -> None:
@@ -426,6 +428,12 @@ class Recorder:
             if key != was or time.time() - when > again:
                 self.books[game] = book, time.time()
                 self.emit("book", game=game, **book)
+                # Who would be ahead of an order of ours. Nothing trades on this; it is
+                # kept to learn which orders would really have been filled.
+                tickers = self.games[game]["tickers"] or {}
+                queues = {s: self.queues.get(t, []) for s, t in tickers.items()}
+                if any(queues.values()):
+                    self.emit("bids", game=game, **queues)
 
     async def prices(self) -> None:
         wanted = {t: v for t, v in self.tickers().items() if t not in self.heard}
@@ -438,6 +446,7 @@ class Recorder:
                 if b["ticker"] in wanted:
                     game, side = wanted[b["ticker"]]
                     found.setdefault(game, {})[side] = feeds.asks(b)[:10]
+                    self.queues[b["ticker"]] = feeds.bids(b)[:10]
             self.show_books(found, 3)
 
     async def trades(self) -> None:

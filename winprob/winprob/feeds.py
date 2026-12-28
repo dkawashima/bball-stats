@@ -318,3 +318,10 @@ def asks(book: dict) -> list[list[float]]:
     an offer to sell Yes at 60c."""
     levels = (book.get("orderbook_fp") or {}).get("no_dollars") or []
     return sorted([round(1 - float(p), 4), float(n)] for p, n in levels)
+
+
+def bids(book: dict) -> list[list[float]]:
+    """[[price, contracts]] waiting to buy Yes, best first: the queue our own
+    order would join."""
+    levels = (book.get("orderbook_fp") or {}).get("yes_dollars") or []
+    return sorted(([round(float(p), 4), float(n)] for p, n in levels), reverse=True)

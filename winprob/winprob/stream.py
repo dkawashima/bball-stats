@@ -92,6 +92,10 @@ class Books:
         """[[price, contracts]] to buy Yes, cheapest first, like feeds.asks."""
         return sorted([round(1 - p, 4), n] for p, n in self.levels[ticker]["no"].items())
 
+    def bids(self, ticker: str) -> list[list[float]]:
+        """[[price, contracts]] waiting to buy Yes, best first, like feeds.bids."""
+        return sorted(([p, n] for p, n in self.levels[ticker]["yes"].items()), reverse=True)
+
 
 def trade(m: dict) -> list:
     """[Yes price, contracts, side the taker bought, time], like feeds.trade."""
@@ -101,7 +105,7 @@ def trade(m: dict) -> list:
 
 async def listen(who: tuple, tickers, on_book, on_trade, url: str = URL) -> None:
     """tickers() is the markets wanted now; it is checked every second. Calls
-    on_book(ticker, asks) and on_trade(ticker, id, trade). Raises when the
+    on_book(ticker, asks, bids) and on_trade(ticker, id, trade). Raises when the
     connection ends or we miss something."""
     async with websockets.connect(url, additional_headers=headers(*who, time.time()),
                                   max_size=None, open_timeout=10, ping_interval=3,
@@ -131,7 +135,7 @@ async def listen(who: tuple, tickers, on_book, on_trade, url: str = URL) -> None
                 elif kind in ("error", "unsubscribed"):
                     raise Lost(f"{kind}: {message.get('msg')}")
                 elif ticker := books.apply(message):
-                    on_book(ticker, books.asks(ticker))
+                    on_book(ticker, books.asks(ticker), books.bids(ticker))
             raise Lost("Kalshi closed the connection")
         jobs = [asyncio.ensure_future(subscribe()), asyncio.ensure_future(read())]
         try:

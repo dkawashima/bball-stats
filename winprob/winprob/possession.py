@@ -53,6 +53,13 @@ class Ball:
         else:
             self.give(-side, left, after_basket=True)
 
+    def scored_and_fouled(self, side: int, left: float) -> bool:
+        """Did `side` foul on the basket just made, for one free throw? Feeds may
+        call it a personal foul, or put it a few seconds from the basket."""
+        scorer, when = self.scored
+        return (scorer == -side and self.side == side and self.after_basket
+                and -2 <= when - left <= 8)
+
     def play(self, left: float, side: int, text: str, gained: dict,
              fouls: int) -> None:
         """left: clock in the period. side: the team that acted. gained: points
@@ -107,8 +114,10 @@ class Ball:
             drawn = DRAWS.search(text)
             shooter = drawn[1] if drawn else ""
             shots, one_and_one = 0, False
-            if "shooting" in t:
-                shots = 1 if self.scored == (-side, left) else 2
+            if self.scored_and_fouled(side, left):
+                shots = 1
+            elif "shooting" in t:
+                shots = 2
             elif "flagrant" in t or fouls >= TWO_SHOTS:
                 shots = 2
             elif fouls >= ONE_AND_ONE:
@@ -131,7 +140,7 @@ class Ball:
             self.give(0, left)
         elif "rebound" in t and not self.shots:
             self.give(side, left, SHORT if side == self.missed else FULL)
-        elif "gains" in t or "steal" in t:
+        elif "gains" in t or "steal" in t or "ball won by" in t:
             self.give(side, left)
 
     def clock(self, left: float) -> float:

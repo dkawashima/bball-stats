@@ -149,6 +149,8 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
         floor.play(text, side, min(played, 2400))
         loose = ball.missed if not ball.side and not ball.shots else 0
         kind = kind_of(t, side == loose and side != 0)
+        if kind == "sfoul" and fouls.get(side, 0) >= 7:
+            kind = "foul"  # the training plays don't tell them apart in the bonus
         bag = bags.setdefault((period, now), np.zeros(2 * len(KINDS), np.int8))
         twice = (period, clock, side, kind) in seen
         ball.play(now, side, text, gained, fouls.get(side, 0))
@@ -182,9 +184,10 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
             elif played >= 60 and arrow:
                 arrow = -arrow
         if ball.side and ball.side != owner:
-            if (undo and undo[0] == (period, now) and undo[1] == ball.side
+            if (undo and undo[0] == period and -2 <= undo[1] - now <= 8
+                    and undo[2] == ball.side
                     and kind in ("foul", "sfoul")):  # basket and one: the same trip goes on
-                _, owner, began, start, chance, scored_last = undo
+                _, _, owner, began, start, chance, scored_last = undo
                 history.pop()
                 number -= 1
                 count[owner]["poss"] -= 1
@@ -194,7 +197,7 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
                     ended = (*MADE, "dreb", "stl", "tov", "ofoul")  # by the other side
                     arrow, tipped = ball.side if kind in ended else -ball.side, True
                 if owner:
-                    undo = ((period, now), owner, began, start, chance, scored_last)
+                    undo = (period, now, owner, began, start, chance, scored_last)
                     scored_last = float(margin - began)
                     history.append(margin - began)
                     number += 1

@@ -12,3 +12,4 @@ winprob/trader.py
 winprob/simulate.py
 tests/test_trader.py
 winprob/market*.txt
+winprob/fills.py

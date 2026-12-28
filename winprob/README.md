@@ -70,7 +70,7 @@ table of how possessions finish games. It adds how the possession began (basket,
 steal, dead ball, rebound), the seconds left on the shot clock, what the last
 possession scored, the possession arrow, and the box score so far. It was trained on
 2015-16 to 2024-25. On two unseen seasons (trained only on earlier ones) its
-Brier score was 0.12837, against 0.12843 for the first model: a small gain overall,
+Brier score was 0.12837, against 0.12843 for the first model's recipe: a small gain overall,
 most of it in the last 15 seconds and in overtime. The live service still shows the
 first model. The training scripts for this one are not in the repository yet.
 

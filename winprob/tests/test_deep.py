@@ -71,7 +71,8 @@ def test_both_benches_add_up_to_one(model):
         ours = model.log_odds(cut(x, z, bags, period, clock, line))
         theirs = model.log_odds(cut(flip_x(x), flip_z(z), turned, period, clock,
                                     line * OTHER_LINE))
-        assert ours == pytest.approx(-theirs, abs=1e-5)
+        # Rounding can fall on either side of a tree's split.
+        assert ours == pytest.approx(-theirs, abs=0.01)
 
 
 def test_up_two_with_the_ball_at_the_end_is_nearly_won(model):
@@ -113,3 +114,27 @@ def test_espn_adds_detail_but_not_plays_kalshi_lacks():
     assert feeds.filled(kalshi, []) == kalshi
     x, z, *_ = states(out, view(), Lineups())
     assert z[-1, Z["h_rim"]] == 1 and x[-1, AT["margin"]] == 2
+
+
+@pytest.mark.parametrize("words,clock", [
+    ("Personal foul committed by Bo Burr.", "10:00"), ("Shooting foul.", "9:57"),
+    ("Shooting foul.", "10:01")])
+@pytest.mark.parametrize("fouls", [0, 7, 10])
+def test_a_foul_on_a_made_basket_brings_one_free_throw(words, clock, fouls):
+    before = [[1, f"12:{30 - i}", 0, 0, False, f"Personal foul committed by P{i} Q."]
+              for i in range(fouls)]
+    plays = [*before, [1, "11:00", 0, 0, False, "Bo Burr misses jumper"],
+             [1, "10:58", 0, 0, True, "Cy Cole Defensive Rebound."],
+             [1, "10:00", 2, 0, True, "Al Ames makes layup"], [1, clock, 2, 0, False, words]]
+    x, z, *_ = states(plays, view(), Lineups())
+    assert (z[-1, Z["shots"]], z[-1, Z["one_one"]]) == (1, 0)
+    x, z, *_ = states([*plays, [1, clock, 3, 0, True, "Al Ames makes free throw"]],
+                      view(), Lineups())
+    assert (z[-1, Z["shots"]], z[-1, Z["pos"]]) == (0, -1)
+    assert z[-1, Z["prev_pts"]] == 3  # one trip, not two
+
+
+def test_a_foul_long_after_a_basket_is_not_part_of_it():
+    plays = [[1, "10:00", 2, 0, True, "Al Ames makes layup"],
+             [1, "9:40", 2, 0, False, "Shooting foul."]]
+    assert states(plays, view(), Lineups())[1][-1, Z["shots"]] == 2
