@@ -67,7 +67,8 @@ Division I teams. Ratings use every result.
     python -m winprob.fastcast      # can this machine reach ESPN's push feed?
     python -m winprob.recorder      # writes data/live/<league>-<date>.jsonl
 
-Plays come from ESPN, NCAA.com and Kalshi; whichever shows a play first counts.
+Plays come from Kalshi's own feed. ESPN and NCAA.com fill in when it has none or
+falls behind, and are recorded to compare delays.
 It has no Kalshi login and cannot place an order. The paper-trading rules and the
 simulator (`trader.py`, `simulate.py`) are kept out of this public repository.
 
@@ -111,8 +112,8 @@ Nothing needs installing: it all runs in the AWS website.
        ./cloudshell.sh <your-ip>/32
 
    Type `yes` each time Terraform shows its plan. To paper trade as well, first
-   use CloudShell's **Actions > Upload file** for `trader.py`, then
-   `mv ~/trader.py winprob/`.
+   use CloudShell's **Actions > Upload file** for `trading-bot-private.tar.gz`,
+   then `tar xzf ~/trading-bot-private.tar.gz -C ..`.
 5. It prints the API's address and the command that shows whether ESPN's push
    feed connected.
 
