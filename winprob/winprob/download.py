@@ -37,10 +37,12 @@ def retry(call):
             time.sleep(2 ** attempt)
 
 
-def day_games(client: httpx.Client, day: date, cache: Path) -> list[ncaa.Game]:
-    path = cache / "days" / f"{day}.json"
+def day_games(client: httpx.Client, day: date, cache: Path,
+              division: int = 1) -> list[ncaa.Game]:
+    folder = "days" if division == 1 else f"days{division}"
+    path = cache / folder / f"{day}.json"
     if not path.exists():
-        games = retry(lambda: ncaa.fetch_scoreboard(client, day))
+        games = retry(lambda: ncaa.fetch_scoreboard(client, day, division))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps([asdict(g) for g in games
                                     if g.state == "post"]))
@@ -101,6 +103,22 @@ def download(seasons: list[int], cache: Path, until: date,
                     print(day, len(found), "games", flush=True)
     return found
 
+
+
+def download_lower(seasons: list[int], cache: Path,
+                   until: date) -> list[tuple[int, date, ncaa.Game]]:
+    """The same for Divisions II and III. A game against another division is on
+    both scoreboards; it appears once here."""
+    days = [(s, d, division) for s in seasons for d in season_dates(s, until)
+            for division in (2, 3)]
+    with httpx.Client(timeout=30) as client, ThreadPoolExecutor(WORKERS) as pool:
+        listed = list(pool.map(lambda x: day_games(client, x[1], cache, x[2]), days))
+    found = {}
+    for (season, day, _), games in zip(days, listed):
+        for g in games:
+            if g.home_score != g.away_score:
+                found.setdefault(g.id, (season, day, g))
+    return sorted(found.values(), key=lambda x: x[1])
 
 
 def load_extra(cache: Path, name: str) -> dict:

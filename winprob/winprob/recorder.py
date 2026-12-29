@@ -234,7 +234,8 @@ class Recorder:
 
     def begin(self, g: dict) -> None:
         espn = self.trader.bundle.matchup.espn if self.trader else {}
-        g |= {"names": [espn.get(g[s]["id"]) for s in ("home", "away")],
+        g |= {"names": feeds.rated_names([espn.get(g[s]["id"]) for s in ("home", "away")],
+                                         self.ncaa),
               "tickers": None, "milestone": None}
         mine = set(g["names"])
         g["ncaa"] = next((n.id for n in self.ncaa if {n.home, n.away} == mine), None)

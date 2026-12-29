@@ -263,6 +263,20 @@ def plain(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name)
 
 
+def rated_names(names: list, scoreboard: list) -> list:
+    """The ratings' names for a game's two teams. ESPN's id may be new to us, as
+    for a Division III team's first game here: then take the name from the game
+    its opponent is listed in on NCAA.com's scoreboard today."""
+    if len([n for n in names if n]) != 1:
+        return names
+    known = names[0] or names[1]
+    listed = [g for g in scoreboard if known in (g.home, g.away)]
+    if len(listed) != 1:
+        return names
+    other = listed[0].away if listed[0].home == known else listed[0].home
+    return [n or other for n in names]
+
+
 def pair(game: dict, markets: list[dict]) -> dict | None:
     """{"home": ticker, "away": ticker} for an ESPN game, from open Kalshi
     markets. One team's name has to match and the other must not match a

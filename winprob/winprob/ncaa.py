@@ -74,6 +74,8 @@ def parse_scoreboard(data: dict) -> list[Game]:
     games = []
     for c in data["data"]["contests"]:
         teams = {t["isHome"]: t for t in c["teams"]}
+        if len(teams) != 2:
+            continue  # a listing that doesn't say who is at home
         state = {"P": "pre", "F": "post"}.get(c["gameState"], "in")
         period, clock = c.get("currentPeriod") or "", c.get("contestClock") or ""
         games.append(Game(
@@ -121,10 +123,11 @@ def game_day() -> date:
     return (datetime.now(ZoneInfo("America/New_York")) - timedelta(hours=6)).date()
 
 
-def fetch_scoreboard(client: httpx.Client, day: date | None = None) -> list[Game]:
+def fetch_scoreboard(client: httpx.Client, day: date | None = None,
+                     division: int = 1) -> list[Game]:
     day = day or game_day()
     return parse_scoreboard(query(client, "GetContests_web", {
-        "sportCode": "MBB", "division": 1,
+        "sportCode": "MBB", "division": division,
         # Seasons are labeled by the year they start in.
         "seasonYear": day.year if day.month >= 8 else day.year - 1,
         "contestDate": day.strftime("%m/%d/%Y"),

@@ -9,14 +9,17 @@ about a day behind, so the newest games use NCAA.com's box score instead.
 import argparse
 import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
 from . import dataset, download, ncaa
 from .lineups import Team, box_rows
 from .matchup import Matchup, walk
-from .strength import rate
+from .strength import Result, rate, rate_lower
+
+
+SEASON_START = 6  # games on a division's scoreboard before a team counts as in it
 
 
 def fill_boxes(facts: list, ids: list, boxes: dict) -> int:
@@ -44,6 +47,33 @@ def player_usage(results: list, ids: list, boxes: dict) -> dict[str, Team]:
     return teams
 
 
+def all_divisions(results: list, ids: list, cache: Path, until: date) -> tuple[list, dict]:
+    """Every division's results since NCAA.com's first season here, and each
+    team's division: the scoreboard that lists most of its games."""
+    seasons = list(range(dataset.NCAA_FIRST, results[-1].season + 1))
+    known = set(ids)
+    listed = download.download_lower(seasons, cache, until)
+    out = [r for r in results if r.season in seasons] + [
+        Result(s, day, g.home, g.away, g.home_score, g.away_score, False)
+        for s, day, g in listed if g.id not in known]
+    out.sort(key=lambda r: r.day)
+    top = dataset.division_one(results)
+    boards: dict[tuple, Counter] = defaultdict(Counter)
+    for division in (2, 3):
+        for season in seasons:
+            for day in download.season_dates(season, until):
+                for g in download.day_games(None, day, cache, division):
+                    for t in (g.home, g.away):
+                        boards[season, t][division] += 1
+    division = {}
+    for season in seasons:  # early on, a team is still where it was last season
+        division |= {(season, t): d for (s, t), d in division.items() if s == season - 1}
+        division |= {(s, t): c.most_common(1)[0][0] for (s, t), c in boards.items()
+                     if s == season and c.most_common(1)[0][1] >= SEASON_START}
+        division |= {(s, t): 1 for s, t in top if s == season}
+    return out, division
+
+
 def refresh(first: int, cache: Path, espn: Path, until: date, weights: list) -> dict:
     """What models/teams.json holds, using results up to and including `until`."""
     results, ids, cities = dataset.load_history(first, cache, espn, until)
@@ -56,6 +86,11 @@ def refresh(first: int, cache: Path, espn: Path, until: date, weights: list) -> 
     views, strength = rate(results)
     walk(results, facts, views, matchup)
     matchup.weights = weights
+    everyone, division = all_divisions(results, ids, cache, until)
+    lower = rate_lower(everyone, division, {t: v for t, v in strength.margin.items()
+                                            if division.get((season, t)) == 1})
+    strength.margin |= lower
+    print("rated", len(lower), "teams outside Division I")
     teams = player_usage(results, ids, boxes)
     return {"strength": strength.to_dict(), "matchup": matchup.to_dict(),
             "players": {t: team.to_list() for t, team in sorted(teams.items())}}

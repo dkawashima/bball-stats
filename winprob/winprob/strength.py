@@ -165,6 +165,49 @@ def rate(results: list[Result], settings: Settings | None = None,
     return views, strength
 
 
+# Where a team starts before its first season here, in points against an average
+# Division I team, by division; 0 is everyone else, mostly NAIA. Chosen on games
+# between a Division I team and another from 2023-24 on.
+DIVISION_START = {1: 0.0, 2: -22.0, 3: -40.0, 0: -40.0}
+LOWER_CAP = 60.0  # these games are often lopsided, so trim margins less
+
+
+def rate_lower(results: list[Result], division: dict[tuple[int, str], int],
+               upper: dict[str, float], settings: Settings | None = None) -> dict[str, float]:
+    """Ratings of teams outside Division I after the last result, on the scale of
+    `upper`, the Division I ratings. All divisions are solved together, so a team
+    is judged by whom its opponents have played, too.
+
+    results: every division's, in date order. division: {(season, team): 1, 2 or 3}."""
+    s, before, home = settings or Settings(), {}, Settings.home_edge
+    for season in sorted({r.season for r in results}):
+        games = [r for r in results if r.season == season]
+        teams = sorted({t for r in games for t in (r.home, r.away)})
+        index = {t: i for i, t in enumerate(teams)}
+        where = np.array([division.get((season, t), 0) for t in teams])
+        prior = np.array([DIVISION_START[d] for d in where])
+        for t, (gap, d) in before.items():
+            if t in index and where[index[t]] == d:
+                prior[index[t]] += gap  # against its division's average last season
+        h = np.array([index[r.home] for r in games])
+        a = np.array([index[r.away] for r in games])
+        day = np.array([r.day.toordinal() for r in games])
+        w = 0.5 ** ((day[-1] + 1 - day) / s.half_life)
+        y = np.array([np.clip(r.home_score - r.away_score, -LOWER_CAP, LOWER_CAP)
+                      - (0 if r.neutral else home) for r in games])
+        m, b = np.diag(np.full(len(teams), s.ridge)), s.ridge * prior
+        for i, j, sign in ((h, h, 1), (a, a, 1), (h, a, -1), (a, h, -1)):
+            np.add.at(m, (i, j), sign * w)
+        np.add.at(b, h, w * y)
+        np.add.at(b, a, -w * y)
+        rating = np.linalg.solve(m, b)
+        before = {t: (rating[i] - (rating[where == where[i]].mean() if where[i] else
+                                   DIVISION_START[0]), where[i]) for t, i in index.items()}
+    top = [t for t in teams if where[index[t]] == 1 and t in upper]
+    shift = np.mean([upper[t] - rating[index[t]] for t in top]) if top else 0.0
+    return {t: float(rating[i] + shift) for t, i in index.items() if where[i] != 1}
+
+
 def home_cities(places: list[tuple[str, str]]) -> dict[str, str]:
     """The city where each team is most often the listed home team."""
     seen: dict[str, Counter] = {}
