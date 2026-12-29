@@ -123,7 +123,12 @@ class Recorder:
         if kalshi and not prices and time.time() < self.pause:
             return None  # when Kalshi limits us, prices go first
         try:
-            r = await self.client.get(url, params=params)
+            signed = None
+            if kalshi and self.key:  # shows plays 0.4 seconds sooner than unsigned
+                url = url.replace(feeds.KALSHI, feeds.KALSHI_READ)
+                host = url.split("/")[2]
+                signed = stream.headers(*self.key, time.time(), path=httpx.URL(url).path)
+            r = await self.client.get(url, params=params, headers=signed)
             if r.status_code == 429 and kalshi:
                 self.pause = time.time() + 3
             r.raise_for_status()
@@ -523,7 +528,7 @@ class Recorder:
         await asyncio.gather(self.load_kalshi(),
                              *([self.load_ncaa()] if self.league == feeds.MEN else []),
                              return_exceptions=True)
-        loops = [(5, self.scoreboard), (1, self.prices), (0.5, self.live), (60, self.status),
+        loops = [(5, self.scoreboard), (1, self.prices), (0.25 if self.key else 0.5, self.live), (60, self.status),
                  (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
             loops += [(900, self.load_ncaa), (2, self.trades)]

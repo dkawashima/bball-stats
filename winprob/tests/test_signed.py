@@ -1,0 +1,45 @@
+import asyncio
+import base64
+
+import httpx
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from winprob import feeds
+from winprob.recorder import Recorder
+
+
+def ask(tmp_path, key, url, status=200):
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(status, json={"ok": 1})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as c:
+            r = Recorder(c, tmp_path)
+            r.key = key
+            return r, [await r.get(url, [("milestone_ids", "a")]) for _ in range(2)]
+    return seen, *asyncio.run(go())
+
+
+def test_kalshi_requests_are_signed_and_others_never_are(tmp_path):
+    key = ed25519.Ed25519PrivateKey.generate()
+    (r, _), _, out = ask(tmp_path, ("id", key), feeds.KALSHI + "/live_data/batch")
+    assert out == [{"ok": 1}] * 2 and r.url.host == "external-api-read.kalshi.com"
+    assert r.url.params["milestone_ids"] == "a"
+    text = r.headers["KALSHI-ACCESS-TIMESTAMP"] + "GET/trade-api/v2/live_data/batch"
+    key.public_key().verify(base64.b64decode(r.headers["KALSHI-ACCESS-SIGNATURE"]),
+                            text.encode())
+    for who, url in ((None, feeds.KALSHI + "/live_data/batch"),
+                     (("id", key), feeds.ESPN + "x/scoreboard")):
+        (r, _), _, _ = ask(tmp_path, who, url)
+        assert str(r.url).startswith(url)
+        assert not any(h.lower().startswith("kalshi") for h in r.headers)
+
+
+def test_a_limit_pauses_everything_but_prices(tmp_path):
+    key = ed25519.Ed25519PrivateKey.generate()
+    seen, r, out = ask(tmp_path, ("id", key), feeds.KALSHI + "/live_data/batch", 429)
+    assert out == [None, None] and len(seen) == 1
+    assert r.errors == {"external-api-read.kalshi.com": 1}

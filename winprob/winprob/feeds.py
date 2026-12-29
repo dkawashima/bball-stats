@@ -17,6 +17,7 @@ from .ncaa import clock_seconds
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports/basketball/"
 KALSHI = "https://api.elections.kalshi.com/trade-api/v2"
+KALSHI_READ = "https://external-api-read.kalshi.com/trade-api/v2"  # no cache; limits are per account
 SERIES = {"mens-college-basketball": ("KXNCAAMBGAME", "NCAAMB"),
           "womens-college-basketball": ("KXNCAAWBGAME", "NCAAWB"),
           "nba": ("KXNBAGAME", "NBA")}
