@@ -48,6 +48,7 @@ class Recorder:
         self.markets: list[dict] = []
         self.milestones: dict[str, dict] = {}  # by Kalshi event
         self.ncaa: list = []
+        self.desk = None  # places real orders; off unless --trade asks for it
         self.errors: dict[str, int] = {}
         self.push: asyncio.Queue | None = None  # topics to follow on ESPN's push feed
         self.pushed: dict[str, asyncio.Event] = {}  # by topic
@@ -78,11 +79,15 @@ class Recorder:
                     orders = self.trader.handle(event)
                 except Exception:
                     log.exception("trader failed on %s", kind)
+                    if self.desk:
+                        self.desk.halt("the strategy failed")
                     return
                 for o in orders:
                     log.info("%s: buy %s %s x%.0f at %.2f or less, model %.3f (%s, margin %d)",
                              o.rule, self.games[o.game][o.side]["names"][0], o.side,
                              o.contracts, o.limit, o.model, o.clock, o.margin)
+                if self.desk:
+                    self.desk.look(data.get("game") if kind != "game" else None)
 
     def tip_off(self, g: dict) -> None:
         """Kalshi's last price before the first play is the best pregame view we
@@ -526,7 +531,8 @@ class Recorder:
             loops.append((0.05, self.pass_on))
         stop = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
-        work = asyncio.gather(self.follow(), *([self.listen()] if self.key else []), *(self.every(s, call) for s, call in loops))
+        orders = [self.desk.run()] if self.desk else []
+        work = asyncio.gather(self.follow(), *orders, *([self.listen()] if self.key else []), *(self.every(s, call) for s, call in loops))
         try:
             await asyncio.wait_for(stop.wait(), hours and hours * 3600)
         except asyncio.TimeoutError:
@@ -535,6 +541,8 @@ class Recorder:
             for task in (work, *self.tasks.values()):
                 task.cancel()
             await asyncio.gather(work, *self.tasks.values(), return_exceptions=True)
+            if self.desk:
+                await self.desk.shut()
             await self.save()
 
 
@@ -544,6 +552,9 @@ async def start(a) -> None:
     limits = httpx.Limits(max_connections=60)
     async with httpx.AsyncClient(timeout=8, limits=limits) as client:
         recorder = Recorder(client, a.out, a.league, trader)
+        if a.trade != "off":
+            from .live import desk
+            recorder.desk = desk(a.trade, client, trader, a.out)
         await recorder.run(a.hours)
     if trader:
         print(json.dumps(trader.summary(), indent=1))
@@ -554,6 +565,8 @@ def main() -> None:
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("--league", choices=list(feeds.SERIES), default=feeds.MEN)
     args.add_argument("--hours", type=float)
+    args.add_argument("--trade", choices=("off", "demo", "real"), default="off",
+                      help="place orders on Kalshi; see winprob/live.py")
     args.add_argument("--models", type=Path, default=Path("models"))
     args.add_argument("--out", type=Path, default=Path("data/live"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")

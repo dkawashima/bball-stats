@@ -40,9 +40,9 @@ def login() -> tuple | None:
     return (name.strip(), private_key(text)) if name and text else None
 
 
-def headers(name: str, key, now: float) -> dict:
+def headers(name: str, key, now: float, method: str = "GET", path: str = PATH) -> dict:
     stamp = str(int(now * 1000))
-    text = f"{stamp}GET{PATH}".encode()
+    text = f"{stamp}{method}{path}".encode()
     if isinstance(key, ed25519.Ed25519PrivateKey):
         signed = key.sign(text)
     else:
