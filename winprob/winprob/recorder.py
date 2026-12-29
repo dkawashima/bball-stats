@@ -142,7 +142,7 @@ class Recorder:
                     return
             except Exception:
                 log.exception("%s failed", call.__name__)
-            await asyncio.sleep(max(0.05, seconds - (time.time() - began)))
+            await asyncio.sleep(max(min(0.05, seconds), seconds - (time.time() - began)))
 
     async def follow(self) -> None:
         """ESPN's push feed. Without it the recorder still checks every 2 seconds."""
@@ -404,7 +404,7 @@ class Recorder:
             await asyncio.sleep(wait)
 
     async def pass_on(self) -> None:
-        """Hand over what the stream sent since the last look, 20 times a second."""
+        """Hand over what the stream sent since the last look, 50 times a second."""
         wanted = self.tickers()
         found: dict[str, dict] = {}
         for ticker, asks in self.heard.items():
@@ -528,7 +528,7 @@ class Recorder:
         if self.league == feeds.MEN:
             loops += [(900, self.load_ncaa), (2, self.trades)]
         if self.key:
-            loops.append((0.05, self.pass_on))
+            loops.append((0.02, self.pass_on))
         stop = asyncio.Event()
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
         orders = [self.desk.run()] if self.desk else []
