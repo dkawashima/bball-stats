@@ -43,3 +43,19 @@ def test_a_limit_pauses_everything_but_prices(tmp_path):
     seen, r, out = ask(tmp_path, ("id", key), feeds.KALSHI + "/live_data/batch", 429)
     assert out == [None, None] and len(seen) == 1
     assert r.errors == {"external-api-read.kalshi.com": 1}
+
+
+def test_live_scores_are_asked_for_less_often_with_many_games(tmp_path):
+    for games, asked in ((15, 3), (16, 1)):
+        r, n = Recorder(None, tmp_path), []
+        r.games = {str(i): {"milestone": {"id": str(i)}, "state": "in"} for i in range(games)}
+
+        async def get(url, params=None):
+            n.append(url)
+        r.get = get
+
+        async def go():
+            for _ in range(3):
+                await r.live()
+        asyncio.run(go())
+        assert len(n) == asked

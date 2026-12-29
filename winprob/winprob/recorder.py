@@ -48,6 +48,7 @@ class Recorder:
         self.markets: list[dict] = []
         self.milestones: dict[str, dict] = {}  # by Kalshi event
         self.ncaa: list = []
+        self.asked_live = 0.0
         self.desk = None  # places real orders; off unless --trade asks for it
         self.errors: dict[str, int] = {}
         self.push: asyncio.Queue | None = None  # topics to follow on ESPN's push feed
@@ -130,7 +131,7 @@ class Recorder:
                 signed = stream.headers(*self.key, time.time(), path=httpx.URL(url).path)
             r = await self.client.get(url, params=params, headers=signed)
             if r.status_code == 429 and kalshi:
-                self.pause = time.time() + 3
+                self.pause = time.time() + (1 if signed else 3)
             r.raise_for_status()
             return r.json()
         except (httpx.HTTPError, ValueError) as e:
@@ -299,6 +300,11 @@ class Recorder:
         games = {g["milestone"]["id"]: g for g in self.games.values()
                  if g["milestone"] and g["state"] == "in" and not g.get("done")}
         names = sorted(games)
+        # Kalshi allows 20 requests a second. With many games on, their play-by-play
+        # needs more of them, so this one asks 4 times a second and not 8.
+        if len(names) > 15 and time.time() - self.asked_live < 0.24:
+            return
+        self.asked_live = time.time()
         for i in range(0, len(names), 100):
             d = await self.get(feeds.KALSHI + "/live_data/batch",
                                [("milestone_ids", n) for n in names[i:i + 100]])
@@ -528,7 +534,7 @@ class Recorder:
         await asyncio.gather(self.load_kalshi(),
                              *([self.load_ncaa()] if self.league == feeds.MEN else []),
                              return_exceptions=True)
-        loops = [(5, self.scoreboard), (1, self.prices), (0.25 if self.key else 0.5, self.live), (60, self.status),
+        loops = [(5, self.scoreboard), (1, self.prices), (0.125 if self.key else 0.5, self.live), (60, self.status),
                  (600, self.load_kalshi), (600, self.save)]
         if self.league == feeds.MEN:
             loops += [(900, self.load_ncaa), (2, self.trades)]
