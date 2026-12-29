@@ -164,6 +164,9 @@ class Matchup:
                 self.edge[k][0] += max(-25.0, min(25.0, surprise))
                 self.edge[k][1] += 1
         for team, box in ((home, facts.home), (away, facts.away)):
+            self.last_day[team] = day
+            if not any(p[2] for p in box):
+                continue  # no box score: not a game its players missed
             for name, starter, minutes, production, *_ in box:
                 if not minutes:
                     continue
@@ -174,7 +177,6 @@ class Matchup:
                 if starter:
                     self.starts[team].setdefault(key(name), []).append(self.games[team])
             self.games[team] += 1
-            self.last_day[team] = day
 
     def to_dict(self) -> dict:
         short = lambda d: {t: {n: [round(v[0]), round(v[1], 1)] for n, v in p.items()}

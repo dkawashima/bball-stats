@@ -108,7 +108,10 @@ which name a season by the year it ends in. The downloads take a few hours the
 first time and are cached in `data/`. Training needs about 12 GB of memory. The
 number of trees is chosen by cross-validation on seasons before the last; the last
 season is only used as the test. The shipped model is then refit on every season.
-Rerun during the season to refresh team ratings and player usage.
+During the season, run this each morning to bring team ratings and player usage up
+to yesterday without retraining (about a minute):
+
+    python -m winprob.refresh --espn ../../espn
 
 No input may use anything that happened later. Two tests hold that:
 `test_no_input_depends_on_later_plays` and `test_pregame_numbers_ignore_later_games`.
