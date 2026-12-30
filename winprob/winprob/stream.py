@@ -67,6 +67,9 @@ class Books:
         """Returns the ticker whose book changed."""
         kind, sid, seq = message.get("type"), message.get("sid"), message.get("seq")
         if kind not in ("orderbook_snapshot", "orderbook_delta"):
+            # Its answer when we add markets to a subscription is numbered too.
+            if sid in self.seen and seq == self.seen[sid] + 1:
+                self.seen[sid] = seq
             return None
         if sid in self.seen and seq != self.seen[sid] + 1:
             raise Lost(f"message {seq} came after {self.seen[sid]}")
