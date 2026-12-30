@@ -737,3 +737,15 @@ def test_a_missing_star_lowers_his_team_and_a_line_keeps_part_of_it():
     view.use_line(4.0)
     assert view.expected == 4.0 + MISSING * out and view.rating == 2.0
     assert view.swap().expected == -view.expected
+
+
+def test_a_clock_that_moves_before_the_play_is_kept(tmp_path):
+    r = recorder.Recorder("mens-college-basketball", tmp_path)
+    g = {"id": "1", "milestone": {"id": "m"}, "early": {}, "feed": ([], [])}
+    live = {"period": 1, "period_remaining_time": "10:54", "possession": "home",
+            "txodds_last_play_id": 5, "last_play": "Defensive rebound."}
+    r.live_play(g, live)
+    r.live_play(g, live | {"period_remaining_time": "10:30"})  # a shot, not named yet
+    r.live_play(g, live | {"period_remaining_time": "10:30", "txodds_last_play_id": 6})
+    rows = [json.loads(q) for f in tmp_path.glob("*.jsonl") for q in f.read_text().splitlines()]
+    assert [(q["clock"], q["ball"]) for q in rows if q["kind"] == "clock"] == [("10:30", "home")]

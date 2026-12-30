@@ -63,14 +63,16 @@ def test_nothing_later_changes_an_earlier_state():
 
 
 def test_both_benches_add_up_to_one(model):
-    x, z, bags, period, clock, line = states(GAME, view(), Lineups())
+    x, z, bags, period, clock, line, recent = states(GAME, view(), Lineups())
     from winprob.deep import OTHER_LINE, flip_x, flip_z
     turned = bags.reshape(len(bags), -1, 2)[:, :, ::-1].reshape(bags.shape)
+    other = -recent[:, [1, 0, 3, 2, 4, 6, 5]]
+    other[:, [0, 1, 2, 3, 5, 6]] *= -1
     for n in (4, 9, 11):
         cut = lambda *v: tuple(a[:n] for a in v)
-        ours = model.log_odds(cut(x, z, bags, period, clock, line))
+        ours = model.log_odds(cut(x, z, bags, period, clock, line, recent))
         theirs = model.log_odds(cut(flip_x(x), flip_z(z), turned, period, clock,
-                                    line * OTHER_LINE))
+                                    line * OTHER_LINE, other))
         # Rounding can fall on either side of a tree's split.
         assert ours == pytest.approx(-theirs, abs=0.01)
 
@@ -205,3 +207,29 @@ def test_kalshi_may_list_the_teams_the_other_way_round():
         [1, "9:50", 5, 3, False, "x"], [1, "9:40", 5, 3, None, "y"]]
     live = feeds.flip_live({"home_points": 3, "away_points": 5, "possession": "home", "x": 1})
     assert live == {"home_points": 5, "away_points": 3, "possession": "away", "x": 1}
+
+
+def test_a_star_who_stops_showing_up_is_noticed():
+    from winprob import habits
+    from winprob.lineups import Team
+    home, away = Team(), Team()
+    for _ in range(5):
+        home.add([["Al Ames", True, 35, 20, 4, 5], ["Cy Cole", True, 30, 8, 2, 4],
+                  ["Ed East", False, 135, 1, 0, 0]])
+        away.add([["Bo Burr", True, 35, 15, 1, 2], ["Dan Dorn", True, 165, 30, 1, 2]])
+    seen = habits.follow(GAME, Lineups(home, away))
+    at = lambda i, n: seen[i][habits.R[n]]
+    assert at(6, "quiet_h") < 100  # Ames has just missed a three
+    assert at(10, "quiet_h") > 900  # and has not been heard of for most of a half
+    assert at(0, "close_ft_h") == pytest.approx(
+        sum(home.ft_percentage(n) for n in ("alames", "cycole", "edeast")) / 3)
+
+
+def test_names_in_every_wording():
+    from winprob.habits import names
+    assert names("Al Ames makes layup (Cy Cole assists)") == ["alames", "cycole"]
+    assert names("Personal foul committed by Bo Burr.") == ["boburr"]
+    assert names("Cy Cole Offensive Rebound.") == ["cycole"]
+    assert names("Bo Burr turnover (Al Ames steals)") == ["boburr"]
+    assert names("Cy Cole steals") == ["cycole"]
+    assert names("Official timeout") == []

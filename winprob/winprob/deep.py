@@ -1,5 +1,6 @@
 """The second win model: three tree models, a network that reads every play in
-order, and in the last five minutes a table of how possessions finish games.
+order, in the last five minutes a table of how possessions finish games, and a
+small adjustment for who has been playing (habits.py).
 
 It knows more than the first model: how the possession began (basket, steal,
 dead ball, rebound), the seconds left on the shot clock, what the last possession
@@ -17,7 +18,7 @@ import lightgbm as lgb
 import numpy as np
 from scipy.special import erf
 
-from . import ncaa
+from . import habits, ncaa
 from .features import AT, FOULER, SIGNS, THREE, game_states
 from .lineups import Floor, key
 from .playtext import standardize
@@ -97,7 +98,8 @@ class SeasonBall(Ball):
 
 def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
     """What was known after each play: the first model's inputs, MORE, the plays
-    so far at this clock time (kinds x sides), the period, and its clock."""
+    so far at this clock time (kinds x sides), the period, its clock, the line, and
+    who has been playing (habits.RAW)."""
     basic = dict(game_states(plays, pre, who))
     teams = {1: who.home, -1: who.away}
     floor = Floor(who.home_starters, who.away_starters,
@@ -264,9 +266,11 @@ def states(plays: list, pre, who, season: int = 2026) -> tuple | None:
     x[:, FLOOR] = np.nan
     z = np.array([r[1] for r in rows], np.float32)
     z[:, [Z["h_star"], Z["a_star"]]] = np.nan
+    recent = habits.follow(plays, who)
     return (x[:, :BASE], z, np.array([r[2] for r in rows], np.float32),
             np.array([r[3] for r in rows]), np.array([r[4] for r in rows], np.float32),
-            x[:, [AT["has_line"], AT["line_minus_rating"]]])
+            x[:, [AT["has_line"], AT["line_minus_rating"]]],
+            np.array([recent[r[5]] for r in rows], np.float32))
 
 
 # the same moment from the other bench
@@ -473,13 +477,31 @@ class Trees:
         return out / len(self.views)
 
 
+class Habits:
+    """Two sets of trees that differ only in whether they see habits.signed(). Half of
+    the difference between them is added to the answer."""
+
+    def __init__(self, without: list, seeing: list):
+        self.without, self.seeing = without, seeing
+
+    def __call__(self, x, z, line, raw) -> float:
+        a = np.c_[x, line, z].astype(np.float32)
+        b = np.c_[flip_x(x), line * OTHER_LINE, flip_z(z)].astype(np.float32)
+        new = habits.signed(x, raw)
+        most = np.mean([Trees.both(m, np.c_[a, new], np.c_[b, -new]) for m in self.seeing])
+        return float(most - np.mean([Trees.both(m, a, b) for m in self.without])) / 2
+
+
 class DeepModel:
-    def __init__(self, trees: Trees, networks: list[Network], endgame: Endgame):
+    def __init__(self, trees: Trees, networks: list[Network], endgame: Endgame,
+                 habits: Habits | None = None):
         self.trees, self.networks, self.endgame = trees, networks, endgame
+        self.habits = habits
 
     def log_odds(self, known: tuple) -> float:
         """Home team's, after the newest play. known: from states()."""
-        x, z, bags, period, clock, line = known
+        x, z, bags, period, clock, line, raw = known
+        change = self.habits(x[-1:], z[-1:], line[-1:], raw[-1:]) if self.habits else 0.0
         x0, zf = flip_x(x), flip_z(z)
         other = line * OTHER_LINE
         shooting = z[:, Z["shots"]] != 0
@@ -502,11 +524,11 @@ class DeepModel:
         answer = (tree + read) / 2
         table = self.endgame(x[-1], z[-1])
         if table is None:
-            return answer
+            return answer + change
         table = min(max(table, 0.002), 0.998)
         left = max(float(x[-1, AT["seconds_left"]]), 0.0)
         weight = 0.5 if period[-1] > 2 else 0.3 + 0.3 * math.exp(-left / 15)
-        return answer * (1 - weight) + weight * math.log(table / (1 - table))
+        return answer * (1 - weight) + weight * math.log(table / (1 - table)) + change
 
     def predict(self, plays: list, pre, who, season: int = 2026) -> float | None:
         """Home win probability after the last of these plays."""
@@ -521,11 +543,15 @@ class DeepModel:
         for name, (slope, boosters, columns) in trees.views.items():
             names[name] = {"slope": slope, "columns": columns, "models": len(boosters)}
             parts += [(f"{name}{i}", m) for i, m in enumerate(boosters)]
+        if self.habits:
+            parts += [(f"habits_{n}{i}", m) for n in ("without", "seeing")
+                      for i, m in enumerate(getattr(self.habits, n))]
         for name, booster in parts:
             booster.save_model(str(folder / f"{name}.txt"))
         (folder / "deep.json").write_text(json.dumps(
             {"margins": len(trees.margins), "columns": trees.columns, "views": names,
-             "networks": len(self.networks)}))
+             "networks": len(self.networks),
+             "habits": len(self.habits.seeing) if self.habits else 0}))
         for i, n in enumerate(self.networks):
             np.savez_compressed(folder / f"network{i}.npz", **n.w)
         np.savez_compressed(folder / "endgame.npz", fresh=self.endgame.fresh.round(4),
@@ -545,4 +571,7 @@ class DeepModel:
         networks = [Network(dict(np.load(folder / f"network{i}.npz")))
                     for i in range(info["networks"])]
         end = np.load(folder / "endgame.npz")
-        return cls(trees, networks, Endgame(end["fresh"], end["midway"]))
+        n = info.get("habits", 0)
+        extra = Habits(*([read(f"habits_{k}{i}") for i in range(n)]
+                         for k in ("without", "seeing"))) if n else None
+        return cls(trees, networks, Endgame(end["fresh"], end["midway"]), extra)

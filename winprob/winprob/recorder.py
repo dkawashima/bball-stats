@@ -332,7 +332,13 @@ class Recorder:
     def live_play(self, g: dict, live: dict) -> None:
         if live == g.get("live"):
             return
-        g["live"] = live
+        before, g["live"] = g.get("live") or {}, live
+        shown = [d.get(k) for d in (before, live)
+                 for k in ("period_remaining_time", "txodds_last_play_id", "possession")]
+        if before and shown[4] and shown[0] != shown[3] and shown[1] == shown[4]:
+            # The game clock often moves a second or two before the play is named.
+            self.emit("clock", game=g["id"], period=live.get("period"), clock=shown[3],
+                      ball=shown[5], play=live.get("last_play"))
         rows, stamps = g.get("feed") or ([], [])
         before = [r for _, r, _ in g.setdefault("early", {}).values()] or rows
         same = g["early"].get(feeds.play_number(live.get("txodds_last_play_id")))
