@@ -15,6 +15,7 @@ from .strength import Pregame
 
 EXTRAS = ["returning", "roster", "starters_out", "home_record", "travel",
           "conference", "back_to_back"]
+BETWEEN = ["league_gap", "across"]  # see strength.Pregame; their weights come last
 NEW_TEAM_GAMES = 8  # roster news fades as this season's results come in
 REGULAR_MINUTES = 18
 # Production a minute of a newcomer to the box score, and the minutes it counts for.
@@ -29,6 +30,7 @@ class Facts:
     luck: float = 0.0  # points of home margin that came from lucky shooting
     city: str = ""  # "City, ST"
     conference: bool = False
+    leagues: tuple = ()  # home and away team's conference, as ESPN numbers them
     line: float | None = None  # points the home team was favored by at tip-off
 
 
@@ -55,8 +57,8 @@ class Matchup:
         self.places: dict[str, tuple] = places or {}  # city to (lat, lon)
         self.conference: dict[str, str] = {}
         self.espn: dict[str, str] = {}  # ESPN's team id to the name used here
-        # Rating margin, home court, then EXTRAS.
-        self.weights = [1.0, 3.3] + [0.0] * len(EXTRAS)
+        # Rating margin, home court, EXTRAS, then BETWEEN.
+        self.weights = [1.0, 3.3] + [0.0] * (len(EXTRAS) + len(BETWEEN))
         self.edge = defaultdict(lambda: [0.0, 0])  # home results beyond expected
         self.last_season: dict = {}  # {team: {player: [minutes, production]}}
         self.moved: dict = {}  # the same, by player alone
@@ -155,7 +157,8 @@ class Matchup:
     def adjust(self, view: Pregame, extras: list[float]) -> None:
         w, base, at_home = self.weights, view.expected - view.edge, float(not view.neutral)
         view.edge = w[1] * at_home
-        view.expected = w[0] * base + view.edge + float(np.dot(w[2:], extras))
+        view.expected = (w[0] * base + view.edge + float(np.dot(w[2:-2], extras))
+                         + w[-2] * view.league_gap + w[-1] * view.across)
 
     def record(self, home, away, day, neutral, facts: Facts, surprise: float) -> None:
         """surprise: home margin beyond the rating's expectation."""
@@ -194,6 +197,8 @@ class Matchup:
         m = cls(d["cities"], d["places"])
         m.conference, m.season, m.last_season = d["conference"], d["season"], d["last_season"]
         m.weights, m.espn = d["weights"], d.get("espn", {})
+        if len(m.weights) == 2 + len(EXTRAS):  # saved before BETWEEN
+            m.weights = m.weights + [0.0] * len(BETWEEN)
         m.moved = {n: v for p in m.last_season.values() for n, v in p.items()}
         m.edge.update(d["edge"])
         m.players.update(d["players"])
@@ -205,7 +210,7 @@ class Matchup:
 
 
 def walk(results: list, facts: list, views: list, matchup: Matchup) -> np.ndarray:
-    """One row per result: rating margin, home court, then EXTRAS. Uses only
+    """One row per result: rating margin, home court, EXTRAS, then BETWEEN. Uses only
     what was known before each game, and leaves `matchup` ready for the next."""
     rows = []
     for r, f, v in zip(results, facts, views):
@@ -213,7 +218,8 @@ def walk(results: list, facts: list, views: list, matchup: Matchup) -> np.ndarra
             matchup.new_season(r.season)
         starters = [[p[0] for p in box if p[1]] for box in (f.home, f.away)]
         rows.append([v.expected - v.edge, float(not r.neutral)] + matchup.extras(
-            r.home, r.away, r.day, r.neutral, f.city, *starters, f.conference))
+            r.home, r.away, r.day, r.neutral, f.city, *starters, f.conference)
+            + [v.league_gap, v.across])
         matchup.record(r.home, r.away, r.day, r.neutral, f,
                        r.home_score - r.away_score - v.expected)
     return np.array(rows)

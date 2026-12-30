@@ -83,7 +83,7 @@ def refresh(first: int, cache: Path, espn: Path, until: date, weights: list) -> 
     now = next(i for i, r in enumerate(results) if r.season == season)
     print(len(results), "results through", results[-1].day, "|",
           fill_boxes(facts[now:], ids[now:], boxes), "box scores from NCAA.com only")
-    views, strength = rate(results)
+    views, strength = rate(results, leagues=dataset.leagues(results, facts))
     walk(results, facts, views, matchup)
     matchup.weights = weights
     everyone, division = all_divisions(results, ids, cache, until)

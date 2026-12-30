@@ -2,7 +2,8 @@
 
 A ridge regression explains each result as home rating - away rating + home
 court. Ratings are pulled toward last season's, so early-season numbers are
-sensible, and recent games can count more. A second regression rates how many
+sensible, and recent games count more. Games against teams outside Division I say
+less, so they count less. A second regression rates how many
 points a team's games produce (pace), which sets how fast leads can change.
 """
 from collections import Counter
@@ -22,12 +23,13 @@ MISSING = 0.14
 @dataclass
 class Settings:
     ridge: float = 3.0  # weight of the prior, in games
-    carry: float = 1.0  # share of last season's rating kept
-    half_life: float = 200.0  # days until a result counts half
+    carry: float = 0.9  # share of last season's rating kept
+    half_life: float = 100.0  # days until a result counts half
     cap: float = 36.0  # bigger margins are trimmed to this
     home_edge: float = 3.3  # points; zero on neutral courts
     outsider: float = -30.0  # starting rating for non-Division I teams
     average_total: float = 145.0
+    outside_weight: float = 0.3  # of a game against a team outside Division I
 
 
 @dataclass
@@ -52,6 +54,9 @@ class Pregame:
     day: int = 75  # days since November 1
     rating: float | None = None  # our own margin, when expected is a betting line or price
     available: float = 0.0  # tonight's lineup against the usual one, from matchup.available()
+    # Between leagues only, else 0. Margins there run past what the ratings say.
+    league_gap: float = 0.0  # average rating of the home team's league less the visitor's
+    across: float = 0.0  # the two teams' own rating gap
 
     def swap(self) -> "Pregame":
         """The same matchup when a source lists the teams the other way round,
@@ -60,7 +65,8 @@ class Pregame:
         return Pregame(-self.expected if lined else self.edge - self.expected, self.total, self.doubt, True,
                        day=self.day,
                        rating=self.edge - self.rating if lined else None,
-                       available=-self.available)
+                       available=-self.available,
+                       league_gap=-self.league_gap, across=-self.across)
 
     def use_line(self, line: float) -> None:
         """Take the market's view, and remember how far ours was from it. The
@@ -76,26 +82,43 @@ class Strength:
         self.margin: dict[str, float] = {}
         self.pace: dict[str, float] = {}
         self.doubt: dict[str, float] = {}
+        self.league: dict[str, str] = {}  # each Division I team's conference
+        self._averages: tuple | None = None
+
+    def league_average(self, league: str) -> float:
+        if self._averages is None or self._averages[0] is not self.margin:
+            groups: dict[str, list] = {}
+            for t, c in self.league.items():
+                if t in self.margin:
+                    groups.setdefault(c, []).append(self.margin[t])
+            self._averages = self.margin, {c: sum(v) / len(v) for c, v in groups.items()}
+        return self._averages[1].get(league, 0.0)
 
     def pregame(self, home: str, away: str, neutral: bool) -> Pregame:
         s = self.s
         m = lambda t: self.margin.get(t, s.outsider)
         d = lambda t: self.doubt.get(t, 1 / s.ridge)
         edge = 0.0 if neutral else s.home_edge
+        gap = m(home) - m(away)
+        leagues = self.league.get(home), self.league.get(away)
+        far = None not in leagues and leagues[0] != leagues[1]
+        between = self.league_average(leagues[0]) - self.league_average(leagues[1]) if far else 0.0
         return Pregame(
-            m(home) - m(away) + edge,
+            gap + edge,
             s.average_total + self.pace.get(home, 0.0) + self.pace.get(away, 0.0),
-            (d(home) + d(away)) ** 0.5, neutral, edge)
+            (d(home) + d(away)) ** 0.5, neutral, edge,
+            league_gap=between, across=gap if far else 0.0)
 
     def to_dict(self) -> dict:
         r2 = lambda d: {t: round(v, 3) for t, v in sorted(d.items())}
         return {"settings": asdict(self.s), "margin": r2(self.margin),
-                "pace": r2(self.pace), "doubt": r2(self.doubt)}
+                "pace": r2(self.pace), "doubt": r2(self.doubt), "league": self.league}
 
     @classmethod
     def from_dict(cls, data: dict) -> "Strength":
         out = cls(Settings(**data["settings"]))
         out.margin, out.pace, out.doubt = data["margin"], data["pace"], data["doubt"]
+        out.league = data.get("league", {})
         return out
 
 
@@ -104,10 +127,11 @@ def season_day(day: date) -> int:
     return (day - date(day.year - (day.month < 7), 11, 1)).days
 
 
-def rate(results: list[Result], settings: Settings | None = None,
-         doubt: bool = True) -> tuple[list[Pregame], Strength]:
+def rate(results: list[Result], settings: Settings | None = None, doubt: bool = True,
+         leagues: dict[tuple[int, str], str] | None = None) -> tuple[list[Pregame], Strength]:
     """Pregame view of every result, using only earlier days, plus the ratings
-    after the last one. `results` must be in date order."""
+    after the last one. `results` must be in date order. leagues: {(season, team):
+    conference}; without it, games between leagues aren't treated as special."""
     s = settings or Settings()
     counts = Counter((r.season, t) for r in results for t in (r.home, r.away))
     members = {t for (_, t), n in counts.items() if n >= SEASON_GAMES}
@@ -119,6 +143,8 @@ def rate(results: list[Result], settings: Settings | None = None,
         teams = sorted({t for r in games for t in (r.home, r.away)} | members)
         index = {t: i for i, t in enumerate(teams)}
         n = len(teams)
+        strength.league = {t: c for (year, t), c in (leagues or {}).items()
+                           if year == season and t in members}
         prior = np.array([s.carry * final_margin.get(t, 0.0) if t in members
                           else s.outsider for t in teams])
         prior_pace = np.array([s.carry * final_pace.get(t, 0.0) for t in teams])
@@ -129,9 +155,11 @@ def rate(results: list[Result], settings: Settings | None = None,
         total = np.array([r.home_score + r.away_score - s.average_total
                           for r in games], float)
         day = np.array([r.day.toordinal() for r in games])
+        weight = np.array([1.0 if r.home in members and r.away in members
+                           else s.outside_weight for r in games])
 
         def solve(upto: int, today: int) -> None:
-            w = 0.5 ** ((today - day[:upto]) / s.half_life)
+            w = weight[:upto] * 0.5 ** ((today - day[:upto]) / s.half_life)
             hh, aa = h[:upto], a[:upto]
             solved = []
             for sign, y, mean in ((-1, target, prior), (1, total, prior_pace)):

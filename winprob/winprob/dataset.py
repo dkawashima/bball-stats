@@ -126,12 +126,24 @@ def load_facts(folder: Path, results: list[Result],
                 f.home, f.away, luck, leagues = f.away, f.home, -luck, leagues[::-1]
             r.luck = luck if b["home"] and b["away"] else 0.0
             conference.update(zip((r.home, r.away), leagues))
+            f.leagues = tuple(leagues)
     out = Matchup(home_cities([(r.home, f.city) for r, f in zip(results, facts)
                                if not r.neutral]),
                   places({f.city for f in facts}))
     out.espn = names
     out.conference = {t: str(c) for t, c in conference.items() if c}
     return facts, out
+
+
+def leagues(results: list[Result], facts: list[Facts]) -> dict[tuple[int, str], str]:
+    """{(season, team): conference}, the one ESPN lists for most of its games.
+    Conferences are known before a season starts, so this gives nothing away."""
+    seen = defaultdict(Counter)
+    for r, f in zip(results, facts):
+        for team, league in zip((r.home, r.away), f.leagues):
+            if league:
+                seen[r.season, team][str(league)] += 1
+    return {k: c.most_common(1)[0][0] for k, c in seen.items()}
 
 
 def places(cities: set[str]) -> dict[str, tuple]:

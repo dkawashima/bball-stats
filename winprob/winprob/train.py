@@ -17,7 +17,7 @@ import numpy as np
 from . import dataset, ncaa
 from .dataset import Table
 from .features import AT, MONOTONE, NAMES, flip
-from .matchup import EXTRAS, fit_weights, walk
+from .matchup import BETWEEN, EXTRAS, fit_weights, walk
 from .model import Bundle, Model, sigmoid
 from .ratings import Ratings
 from .strength import rate
@@ -158,7 +158,7 @@ def main() -> None:
     yesterday = ncaa.game_day() - timedelta(days=1)
     results, ids, cities = dataset.load_history(a.first, a.cache, a.espn, yesterday)
     facts, matchup = dataset.load_facts(a.espn, results, cities)
-    views, strength = rate(results)
+    views, strength = rate(results, leagues=dataset.leagues(results, facts))
     members = dataset.division_one(results)
     division_one = np.array([(r.season, r.home) in members and (r.season, r.away) in members
                              for r in results])
@@ -166,12 +166,12 @@ def main() -> None:
     rows = walk(results, facts, views, matchup)
     matchup.weights = fit_weights(
         rows, results, division_one & (season > a.first) & (season < a.last))
-    print("pregame weights:", dict(zip(["rating", "home"] + EXTRAS, matchup.weights)))
+    print("pregame weights:", dict(zip(["rating", "home"] + EXTRAS + BETWEEN, matchup.weights)))
     external = Ratings(a.out / "ratings")
     lined = np.array([f.line is not None for f in facts])
     print(f"closing lines for {lined[division_one].mean():.0%} of Division I games")
     for view, r, row, f in zip(views, results, rows, facts):
-        matchup.adjust(view, row[2:])
+        matchup.adjust(view, row[2:-2])
         view.expected = external.expected_margin(r.home, r.away, r.day, view.expected)
         if f.line is not None:
             view.use_line(f.line)
