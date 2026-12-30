@@ -73,22 +73,37 @@ class Recorder:
     def emit(self, kind: str, **data) -> None:
         event = {"t": round(time.time(), 3), "kind": kind, **data}
         day = datetime.now(ncaa.ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
-        with (self.out / f"{self.league}-{day}.jsonl").open("a") as f:
-            f.write(json.dumps(event, separators=(",", ":")) + "\n")
-            if self.trader:
-                try:
-                    orders = self.trader.handle(event)
-                except Exception:
-                    log.exception("trader failed on %s", kind)
-                    if self.desk:
-                        self.desk.halt("the strategy failed")
-                    return
-                for o in orders:
-                    log.info("%s: buy %s %s x%.0f at %.2f or less, model %.3f (%s, margin %d)",
-                             o.rule, self.games[o.game][o.side]["names"][0], o.side,
-                             o.contracts, o.limit, o.model, o.clock, o.margin)
+        self.write(self.out / f"{self.league}-{day}.jsonl",
+                   json.dumps(event, separators=(",", ":")))
+        if self.trader:
+            try:
+                orders = self.trader.handle(event)
+            except Exception:
+                log.exception("trader failed on %s", kind)
                 if self.desk:
-                    self.desk.look(data.get("game") if kind != "game" else None)
+                    self.desk.halt("the strategy failed")
+                return
+            for o in orders:
+                log.info("%s: buy %s %s x%.0f at %.2f or less, model %.3f (%s, margin %d)",
+                         o.rule, self.games[o.game][o.side]["names"][0], o.side,
+                         o.contracts, o.limit, o.model, o.clock, o.margin)
+            if self.desk:
+                self.desk.look(data.get("game") if kind != "game" else None)
+
+    def write(self, path: Path, line: str) -> None:
+        """A full disk costs us the recording, not the trading."""
+        try:
+            whole = path.stat().st_size if path.exists() else 0
+            try:
+                with path.open("a") as f:
+                    f.write(line + "\n")
+            except OSError:
+                os.truncate(path, whole)  # no half-written lines
+                raise
+        except OSError as e:
+            if not self.errors.get("disk"):
+                log.error("can't record: %r", e)
+            self.errors["disk"] = self.errors.get("disk", 0) + 1
 
     def tip_off(self, g: dict) -> None:
         """Kalshi's last price before the first play is the best pregame view we

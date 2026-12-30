@@ -72,3 +72,31 @@ def test_adding_markets_does_not_look_like_a_lost_message():
     assert b.apply(book(3, "B")) == "B"
     with pytest.raises(stream.Lost):  # a real gap still counts
         b.apply(book(5, "B"))
+
+
+def test_a_full_disk_leaves_no_broken_line(tmp_path, monkeypatch):
+    r, path = Recorder(None, tmp_path), tmp_path / "a.jsonl"
+    r.write(path, '{"a":1}')
+    real = type(path).open
+
+    class Full:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.f.close()
+
+        def write(self, text):
+            self.f.write(text[:3])
+            self.f.flush()
+            raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(type(path), "open", lambda p, mode: Full(real(p, mode)))
+        r.write(path, '{"b":2}')
+    assert r.errors["disk"] == 1
+    r.write(path, '{"c":3}')
+    assert path.read_text() == '{"a":1}\n{"c":3}\n'
