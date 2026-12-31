@@ -14,7 +14,7 @@ from pathlib import Path
 import lightgbm as lgb
 import numpy as np
 
-from . import dataset, ncaa
+from . import dataset, ncaa, transfers
 from .dataset import Table
 from .features import AT, MONOTONE, NAMES, flip
 from .matchup import BETWEEN, EXTRAS, fit_weights, walk
@@ -158,6 +158,7 @@ def main() -> None:
     yesterday = ncaa.game_day() - timedelta(days=1)
     results, ids, cities = dataset.load_history(a.first, a.cache, a.espn, yesterday)
     facts, matchup = dataset.load_facts(a.espn, results, cities)
+    matchup.lower = transfers.load(a.out)
     views, strength = rate(results, leagues=dataset.leagues(results, facts))
     members = dataset.division_one(results)
     division_one = np.array([(r.season, r.home) in members and (r.season, r.away) in members

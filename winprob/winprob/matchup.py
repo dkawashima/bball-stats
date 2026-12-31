@@ -62,18 +62,24 @@ class Matchup:
         self.edge = defaultdict(lambda: [0.0, 0])  # home results beyond expected
         self.last_season: dict = {}  # {team: {player: [minutes, production]}}
         self.moved: dict = {}  # the same, by player alone
+        self.lower: dict = {}  # {season: the same, for Division II}: transfers.py
         self.season = None
         self.new_season(None)
 
     def new_season(self, season) -> None:
         self.last_season = {t: dict(p) for t, p in getattr(self, "players", {}).items()}
-        self.moved = {n: v for p in self.last_season.values() for n, v in p.items()}
         self.season = season
+        self._list_moved()
         self.players = defaultdict(dict)
         self.games = Counter()
         self.last_day: dict[str, date] = {}
         self.starts = defaultdict(dict)  # {team: {player: game numbers started}}
         self.played = defaultdict(dict)  # {team: {player: game numbers played}}
+
+    def _list_moved(self) -> None:
+        # A player who was in Division I is never taken for a Division II namesake.
+        below = self.lower.get(str(self.season - 1), {}) if self.season else {}
+        self.moved = below | {n: v for p in self.last_season.values() for n, v in p.items()}
 
     def _available(self, team: str, starters) -> float:
         """How much tonight's likely lineup is worth against the one behind the
@@ -188,6 +194,8 @@ class Matchup:
                 "conference": self.conference, "espn": self.espn,
                 "weights": self.weights, "season": self.season,
                 "edge": {k: [round(v[0], 1), v[1]] for k, v in self.edge.items()},
+                "lower": {y: p for y, p in self.lower.items()
+                          if self.season and y == str(self.season - 1)},
                 "last_season": short(self.last_season), "players": short(self.players),
                 "games": self.games, "starts": self.starts, "played": self.played,
                 "last_day": {t: str(d) for t, d in self.last_day.items()}}
@@ -199,7 +207,8 @@ class Matchup:
         m.weights, m.espn = d["weights"], d.get("espn", {})
         if len(m.weights) == 2 + len(EXTRAS):  # saved before BETWEEN
             m.weights = m.weights + [0.0] * len(BETWEEN)
-        m.moved = {n: v for p in m.last_season.values() for n, v in p.items()}
+        m.lower = d.get("lower", {})
+        m._list_moved()
         m.edge.update(d["edge"])
         m.players.update(d["players"])
         m.starts.update(d["starts"])

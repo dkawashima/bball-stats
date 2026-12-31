@@ -113,6 +113,11 @@ to yesterday without retraining (about a minute):
 
     python -m winprob.refresh --espn ../../espn
 
+Once a season ends, add what Division II players did, so the ones who move up are
+rated from their first game (`models/lower_players.json`):
+
+    python -m winprob.transfers --season 2026
+
 No input may use anything that happened later. Two tests hold that:
 `test_no_input_depends_on_later_plays` and `test_pregame_numbers_ignore_later_games`.
 

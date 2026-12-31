@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import dataset, download, ncaa
+from . import dataset, download, ncaa, transfers
 from .lineups import Team, box_rows
 from .matchup import Matchup, walk
 from .strength import Result, rate, rate_lower
@@ -74,11 +74,13 @@ def all_divisions(results: list, ids: list, cache: Path, until: date) -> tuple[l
     return out, division
 
 
-def refresh(first: int, cache: Path, espn: Path, until: date, weights: list) -> dict:
+def refresh(first: int, cache: Path, espn: Path, until: date, weights: list,
+            lower_players: dict | None = None) -> dict:
     """What models/teams.json holds, using results up to and including `until`."""
     results, ids, cities = dataset.load_history(first, cache, espn, until)
     boxes = download.load_extra(cache, "boxes")
     facts, matchup = dataset.load_facts(espn, results, cities)
+    matchup.lower = lower_players or {}
     season = results[-1].season
     now = next(i for i, r in enumerate(results) if r.season == season)
     print(len(results), "results through", results[-1].day, "|",
@@ -117,7 +119,8 @@ def main() -> None:
         download.download_extra(kind, [season], a.cache, a.until)
     info = json.loads((a.models / "model.json").read_text())
     saved = json.loads((a.models / "teams.json").read_text())
-    new = refresh(info["seasons"][0], a.cache, a.espn, a.until, saved["matchup"]["weights"])
+    new = refresh(info["seasons"][0], a.cache, a.espn, a.until, saved["matchup"]["weights"],
+                  transfers.load(a.models))
     # Names learned from ESPN's older games may be missing from today's files.
     new["matchup"]["espn"] = saved["matchup"].get("espn", {}) | new["matchup"]["espn"]
     out = a.out or a.models
